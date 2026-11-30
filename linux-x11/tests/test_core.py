@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 
 from tmux_manager.app_model import AppModel
-from tmux_manager.config import Config, Entry, Frame
+from tmux_manager.config import BarOrigin, Config, Entry, Frame, UIConfig
 from tmux_manager.config_store import ConfigStore
 from tmux_manager.frame_clamp import BarAnchor, ScreenRect, clamp_frame, place_bar
 from tmux_manager.log import install_wrapper
@@ -209,6 +209,89 @@ class CoreTests(unittest.TestCase):
                 ConfigStore(paths).load().config.entry(entry.id).frame,
                 Frame(120, 80, 900, 650),
             )
+
+    @unittest.skipUnless(os.environ.get("DISPLAY"), "requires X11 display")
+    def test_bar_keeps_right_edge_pinned_across_open_and_close(self) -> None:
+        import gi
+
+        gi.require_version("Gtk", "3.0")
+        gi.require_version("Gdk", "3.0")
+        from gi.repository import Gtk
+
+        from tmux_manager.bar_ui import BarWindow
+
+        def pump_until(predicate, timeout_s: float = 1.0) -> None:
+            deadline = time.monotonic() + timeout_s
+            while time.monotonic() < deadline:
+                while Gtk.events_pending():
+                    Gtk.main_iteration_do(False)
+                if predicate():
+                    return
+                time.sleep(0.01)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = Paths(Path(tmp))
+            paths.prepare_directories()
+            entry = Entry(id="e-pin", name="bd678", host="lnd-bd678", session="0")
+            model = AppModel(paths=paths)
+            workareas = model.controller.monitor_workareas()
+            self.assertTrue(workareas)
+            wa = workareas[0]
+            right_edge = int(round(wa.right))
+            top_y = int(round(wa.y))
+
+            cfg = Config(
+                ui=UIConfig(bar_origin=BarOrigin(float(right_edge - 120), float(top_y))),
+                entries=[entry],
+            )
+            ConfigStore(paths).save(cfg)
+
+            model = AppModel(paths=paths)
+            model.refresh_states = lambda: None
+            bar = BarWindow(model=model)
+            try:
+                bar.start()
+                pump_until(lambda: bar._pending_frame is None)
+                start_pos = tuple(bar.get_position())
+                start_sz = tuple(bar.get_size())
+                self.assertEqual(start_pos[0] + start_sz[0], right_edge)
+
+                # Clicking entry enters busy state (spinner widens pill)
+                model.busy.add(entry.id)
+                model._notify()
+                pump_until(lambda: bar._pending_frame is None)
+                busy_pos = tuple(bar.get_position())
+                busy_sz = tuple(bar.get_size())
+                self.assertGreater(busy_sz[0], start_sz[0])
+                self.assertEqual(busy_pos[0] + busy_sz[0], right_edge)
+
+                # Console opens (active + reconnect button widens pill further)
+                model.states[entry.id] = WrapperState(
+                    entry_id=entry.id,
+                    wrapper_pid=os.getpid(),
+                    window_class=entry.window_class,
+                )
+                model.busy.discard(entry.id)
+                model._notify()
+                pump_until(lambda: bar._pending_frame is None)
+                open_pos = tuple(bar.get_position())
+                open_sz = tuple(bar.get_size())
+                self.assertGreater(open_sz[0], start_sz[0])
+                self.assertEqual(open_pos[0] + open_sz[0], right_edge)
+
+                # Closing console shrinks pill back while keeping right edge pinned
+                model.states.pop(entry.id, None)
+                model._notify()
+                pump_until(lambda: bar._pending_frame is None)
+                closed_pos = tuple(bar.get_position())
+                closed_sz = tuple(bar.get_size())
+                self.assertEqual(closed_sz[0], start_sz[0])
+                self.assertEqual(closed_pos[0] + closed_sz[0], right_edge)
+            finally:
+                bar.shutdown()
+                bar.destroy()
+                while Gtk.events_pending():
+                    Gtk.main_iteration_do(False)
 
 
 if __name__ == "__main__":

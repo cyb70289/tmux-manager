@@ -17,6 +17,8 @@ from .log import LOG
 
 _LABEL_CHAR_LIMIT = 10
 _BAR_HEIGHT = 44
+_FRAME_SETTLE_MS = 300
+_FRAME_REPOSITION_SETTLE_MS = 150
 
 _CSS = b"""
 window.tm-bar-window {
@@ -269,7 +271,9 @@ class BarWindow(Gtk.Window):
         self.debug_enabled = debug_enabled
         self._pills: Dict[str, EntryPill] = {}
         self._anchor: Optional[BarAnchor] = None
-        self._applying_frame = False
+        self._pending_frame: Optional[Tuple[int, int, int, int]] = None
+        self._pending_repositioned = False
+        self._frame_settle_timer: Optional[int] = None
         self._ready = False
         self._last_seen_origin: Optional[Tuple[int, int]] = None
         self._origin_timer: Optional[int] = None
@@ -353,14 +357,15 @@ class BarWindow(Gtk.Window):
 
     def start(self) -> None:
         self.model.start()
+        self._drag_box.show_all()
         self._rebuild_row()
-        self.show_all()
         self._refresh_geometry(initial=True)
+        self.show()
         self._ready = True
-        self._last_seen_origin = self.get_position()
         self._origin_timer = GLib.timeout_add_seconds(1, self._sample_origin)
 
     def shutdown(self) -> None:
+        self._cancel_frame_settle_timer()
         if self._origin_timer is not None:
             try:
                 GLib.source_remove(self._origin_timer)
@@ -478,11 +483,16 @@ class BarWindow(Gtk.Window):
         self._plus_btn.show()
         self._row.pack_start(self._plus_btn, False, False, 0)
 
-    def _current_monitor_rect(self) -> Tuple[ScreenRect, list[ScreenRect]]:
+    def _current_monitor_rect(
+        self, hint_origin: Optional[BarOrigin] = None
+    ) -> Tuple[ScreenRect, list[ScreenRect]]:
         all_rects = self.model.controller.monitor_workareas()
         display = Gdk.Display.get_default()
         visible: Optional[ScreenRect] = None
-        if display is not None and self.get_window() is not None:
+        if hint_origin is not None and all_rects:
+            pt = (hint_origin.x, hint_origin.y)
+            visible = next((r for r in all_rects if r.contains(pt)), None)
+        if visible is None and display is not None and self.get_window() is not None:
             mon = display.get_monitor_at_window(self.get_window())
             if mon is not None:
                 wa = mon.get_workarea()
@@ -497,7 +507,8 @@ class BarWindow(Gtk.Window):
         return visible, all_rects
 
     def _refresh_geometry(self, initial: bool) -> None:
-        visible, all_rects = self._current_monitor_rect()
+        hint_origin = self.model.bar_origin if initial else None
+        visible, all_rects = self._current_monitor_rect(hint_origin=hint_origin)
         max_width = max(200.0, visible.w - 40.0)
 
         _, row_nat = self._row.get_preferred_size()
@@ -514,6 +525,7 @@ class BarWindow(Gtk.Window):
             else:
                 x = visible.right - width - 20.0
                 y = visible.y + 20.0
+            x, y = self._clamp_origin(x, y, width, height, visible, all_rects)
             self._anchor = BarAnchor.from_rect(ScreenRect(x, y, width, height))
 
         if self._anchor is not None:
@@ -553,21 +565,64 @@ class BarWindow(Gtk.Window):
         y = min(max(y, min_y), max(min_y, max_y - h))
         return x, y
 
-    def _apply_frame(self, x: int, y: int, w: int, h: int) -> None:
-        self._applying_frame = True
-        try:
-            self._drag_box.set_size_request(w, h)
-            self.set_size_request(w, h)
-            self.resize(w, h)
-            self.move(x, y)
-            self._last_seen_origin = (x, y)
-        finally:
-            GLib.idle_add(self._clear_applying_frame)
+    def _cancel_frame_settle_timer(self) -> None:
+        if self._frame_settle_timer is not None:
+            try:
+                GLib.source_remove(self._frame_settle_timer)
+            except Exception:
+                pass
+            self._frame_settle_timer = None
 
-    def _clear_applying_frame(self) -> bool:
-        self._applying_frame = False
-        self._last_seen_origin = self.get_position()
+    def _finish_pending_frame(self) -> None:
+        self._cancel_frame_settle_timer()
+        self._pending_frame = None
+        self._pending_repositioned = False
+        self._last_seen_origin = tuple(self.get_position())
+
+    def _on_frame_settle_timeout(self) -> bool:
+        self._frame_settle_timer = None
+        if self._pending_frame is not None and not self._pending_repositioned:
+            tx, ty, _tw, _th = self._pending_frame
+            if tuple(self.get_position()) != (tx, ty):
+                self._pending_repositioned = True
+                self.move(tx, ty)
+                self._frame_settle_timer = GLib.timeout_add(
+                    _FRAME_REPOSITION_SETTLE_MS, self._on_frame_settle_timeout
+                )
+                return False
+        self._finish_pending_frame()
         return False
+
+    def _apply_frame(self, x: int, y: int, w: int, h: int) -> None:
+        target = (x, y, w, h)
+        mapped = self.get_mapped()
+        if mapped and self._pending_frame is None:
+            cur_x, cur_y = self.get_position()
+            cur_w, cur_h = self.get_size()
+            if (cur_x, cur_y, cur_w, cur_h) == target:
+                self._last_seen_origin = (x, y)
+                return
+
+        self._cancel_frame_settle_timer()
+        self._pending_frame = target
+        self._pending_repositioned = False
+        cur_w, cur_h = self.get_size()
+        shrinking = mapped and (w < cur_w or h < cur_h)
+
+        self._drag_box.set_size_request(w, h)
+        self.set_size_request(w, h)
+        if mapped:
+            self.resize(w, h)
+            if not shrinking:
+                self.move(x, y)
+        else:
+            self.set_default_size(w, h)
+            self.move(x, y)
+
+        self._last_seen_origin = (x, y)
+        self._frame_settle_timer = GLib.timeout_add(
+            _FRAME_SETTLE_MS, self._on_frame_settle_timeout
+        )
 
     def apply_debug_frame(self, x: float, y: float, w: float, h: float) -> None:
         self._apply_frame(int(round(x)), int(round(y)), int(round(w)), int(round(h)))
@@ -577,6 +632,7 @@ class BarWindow(Gtk.Window):
 
     def _on_bar_press(self, _widget, event) -> bool:
         if event.button == 1 and event.type == Gdk.EventType.BUTTON_PRESS:
+            self._finish_pending_frame()
             self.begin_move_drag(
                 event.button, int(event.x_root), int(event.y_root), event.time
             )
@@ -589,14 +645,23 @@ class BarWindow(Gtk.Window):
             return True
         return False
 
-    def _on_configure(self, *_args) -> bool:
+    def _on_configure(self, _widget, event) -> bool:
+        if self._pending_frame is not None:
+            tx, ty, tw, th = self._pending_frame
+            if event.width == tw and event.height == th:
+                if (event.x, event.y) == (tx, ty):
+                    self._finish_pending_frame()
+                elif not self._pending_repositioned:
+                    self._pending_repositioned = True
+                    self.move(tx, ty)
+            return False
         self._sample_origin()
         return False
 
     def _sample_origin(self) -> bool:
-        if not self._ready or self._applying_frame:
+        if not self._ready or self._pending_frame is not None:
             return True
-        origin = self.get_position()
+        origin = tuple(self.get_position())
         if origin == self._last_seen_origin:
             return True
         self._last_seen_origin = origin
