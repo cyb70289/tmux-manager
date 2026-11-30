@@ -52,6 +52,24 @@ def process_is_zombie(pid: int) -> bool:
         return True
 
 
+def process_ppid(pid: int) -> Optional[int]:
+    """Return parent PID of pid from /proc/<pid>/stat, or None if unavailable."""
+    if pid <= 0:
+        return None
+    try:
+        stat_text = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+        rparen = stat_text.rfind(")")
+        if rparen == -1:
+            return None
+        fields = stat_text[rparen + 2 :].split()
+        if len(fields) < 2 or fields[0] == "Z":
+            return None
+        ppid = int(fields[1])
+        return ppid if ppid > 0 else None
+    except (OSError, ValueError):
+        return None
+
+
 def process_cmdline(pid: int) -> Optional[List[str]]:
     """Return argv of pid from /proc/<pid>/cmdline, or None if not alive."""
     if pid <= 0 or process_is_zombie(pid):

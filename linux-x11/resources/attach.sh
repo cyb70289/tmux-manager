@@ -130,7 +130,7 @@ WINDOW_CLASS="${TMUX_MANAGER_WINDOW_CLASS:-}"
 WEZTERM_PANE_ID="${WEZTERM_PANE:-}"
 SSH_BIN="${TMUX_MANAGER_SSH_BIN:-/usr/bin/ssh}"
 
-log "wrapper start pid=$$ tty=${TTY_NAME:-none} class=${WINDOW_CLASS:-none} pane=${WEZTERM_PANE_ID:-none}"
+log "wrapper start pid=$$ ppid=$PPID tty=${TTY_NAME:-none} pane=${WEZTERM_PANE_ID:-none}"
 
 while :; do
     if [ ! -r "$ENV_FILE" ]; then

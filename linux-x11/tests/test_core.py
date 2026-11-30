@@ -17,7 +17,8 @@ from tmux_manager.frame_clamp import BarAnchor, ScreenRect, clamp_frame, place_b
 from tmux_manager.log import install_wrapper
 from tmux_manager.paths import Paths
 from tmux_manager.state_store import StateStore, WrapperState
-from tmux_manager.x11_windows import WindowFrame
+from tmux_manager.terminal_controller import build_plain_ssh_command, build_wezterm_command
+from tmux_manager.x11_windows import WindowFrame, entry_id_from_cmdline
 
 
 class _FakeScheduler:
@@ -49,18 +50,18 @@ class _FakeController:
     def open_shell_window(self, entry, on_done):
         on_done(None)
 
-    def activate(self, window_class, on_done):
-        self.activated.append(window_class)
+    def activate(self, entry_id, on_done, window_pid=None):
+        self.activated.append(entry_id)
         on_done(True)
 
-    def close_window(self, window_class):
-        self.closed.append(window_class)
+    def close_window(self, entry_id, window_pid=None):
+        self.closed.append(entry_id)
 
-    def frames(self, window_classes):
+    def frames(self, entry_ids, entry_pids=None):
         return {
-            wc: self.window_frames[wc]
-            for wc in window_classes
-            if wc in self.window_frames
+            eid: self.window_frames[eid]
+            for eid in entry_ids
+            if eid in self.window_frames
         }
 
     def monitor_workareas(self):
@@ -193,22 +194,38 @@ class CoreTests(unittest.TestCase):
             model.busy.clear()
 
             model.states[entry.id] = WrapperState(
-                entry_id=entry.id, wrapper_pid=999999, window_class=entry.window_class
+                entry_id=entry.id, wrapper_pid=999999
             )
-            controller.window_frames[entry.window_class] = WindowFrame(
-                window_class=entry.window_class,
+            controller.window_frames[entry.id] = WindowFrame(
+                entry_id=entry.id,
                 frame=Frame(120, 80, 900, 650),
                 minimized=False,
             )
             model.open(entry)
-            self.assertEqual(controller.activated, [entry.window_class])
+            self.assertEqual(controller.activated, [entry.id])
 
             model.close_console(entry)
-            self.assertEqual(controller.closed, [entry.window_class])
+            self.assertEqual(controller.closed, [entry.id])
             self.assertEqual(
                 ConfigStore(paths).load().config.entry(entry.id).frame,
                 Frame(120, 80, 900, 650),
             )
+
+    def test_wezterm_uses_default_class_and_matches_by_cmdline(self) -> None:
+        entry = Entry(id="e-dock", name="bd678", host="lnd-bd678", session="0")
+        attach = "/home/user/.local/share/tmux-manager/attach.sh"
+        argv = build_wezterm_command("/usr/bin/wezterm", attach, entry)
+        self.assertNotIn("--class", argv)
+        self.assertEqual(entry_id_from_cmdline(argv, (attach,)), entry.id)
+
+        plain_argv = build_plain_ssh_command("/usr/bin/wezterm", entry)
+        self.assertIsNone(entry_id_from_cmdline(plain_argv, (attach,)))
+        self.assertIsNone(
+            entry_id_from_cmdline(
+                ["/usr/bin/wezterm-gui", "start", "--cwd", "/home/user", "--"],
+                (attach,),
+            )
+        )
 
     @unittest.skipUnless(os.environ.get("DISPLAY"), "requires X11 display")
     def test_bar_keeps_right_edge_pinned_across_open_and_close(self) -> None:

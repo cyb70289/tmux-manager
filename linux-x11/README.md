@@ -28,7 +28,7 @@ Launching `tmux-manager` while already running raises the existing bar.
 ## How it works
 
 ```
-tmux-manager (GTK 3 + Wnck) ──spawn──► wezterm start --always-new-process --class tmux-manager-<id>
+tmux-manager (GTK 3 + Wnck) ──spawn──► wezterm start --always-new-process -- attach.sh <uuid>
       │                                                   │
       │                                             attach.sh <uuid>
       │                                                   │
@@ -36,8 +36,8 @@ tmux-manager (GTK 3 + Wnck) ──spawn──► wezterm start --always-new-proc
           raises/captures/closes via X11 EWMH
 ```
 
-- Each entry launches with its own `--always-new-process --class tmux-manager-<id>`, inheriting `~/.wezterm.lua` while overriding `exit_behavior="Close"`, `window_close_confirmation="NeverPrompt"`, and registering a `format-window-title` handler that reads the entry name from a WezTerm user variable.
-- Liveness is file-based: an entry is open when `state/<uuid>.json` exists and `/proc/<pid>/cmdline` still matches `attach.sh <uuid>`.
+- Each entry launches with `--always-new-process` using WezTerm's default `org.wezfurlong.wezterm` window class (so managed consoles group under the existing WezTerm dock icon), inheriting `~/.wezterm.lua` while overriding `exit_behavior="Close"`, `window_close_confirmation="NeverPrompt"`, and registering a `format-window-title` handler that reads the entry name from a WezTerm user variable.
+- Liveness is file-based: an entry is open when `state/<uuid>.json` exists and `/proc/<pid>/cmdline` still matches `attach.sh <uuid>`. Managed X11 windows are matched to entries via `_NET_WM_PID` and `/proc/<pid>/cmdline`.
 - Window frames are captured via `libwnck` on a timer (default 30 s) and on activate/reconnect/close/quit, and restored via `--position` plus EWMH geometry clamped to visible X11 monitor workareas.
 
 ## Files

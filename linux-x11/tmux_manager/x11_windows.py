@@ -1,17 +1,35 @@
 from __future__ import annotations
 
+import os
 import time
 from dataclasses import dataclass
-from typing import Dict, Iterable, List, Optional
+from pathlib import Path
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
-from .config import Frame
+from .config import Frame, window_class_for_entry
 from .frame_clamp import ScreenRect
 from .log import LOG
+from .state_store import process_cmdline
+
+
+def entry_id_from_cmdline(
+    argv: Sequence[str],
+    attach_scripts: Sequence[str] = (),
+) -> Optional[str]:
+    """Extract the managed entry id from a wezterm-gui process cmdline."""
+    for idx, arg in enumerate(argv[:-1]):
+        if attach_scripts:
+            matched = arg in attach_scripts
+        else:
+            matched = os.path.basename(arg) == "attach.sh"
+        if matched and argv[idx + 1]:
+            return argv[idx + 1]
+    return None
 
 
 @dataclass(frozen=True)
 class WindowFrame:
-    window_class: str
+    entry_id: str
     frame: Frame
     minimized: bool
 
@@ -19,12 +37,24 @@ class WindowFrame:
 class X11WindowManager:
     """EWMH/X11 window inspection and control via libwnck3 + Gdk (lazy-loaded)."""
 
-    def __init__(self) -> None:
+    def __init__(self, attach_script: Optional[Path] = None) -> None:
         self._initialized = False
         self._wnck = None
         self._gdk = None
         self._gtk = None
         self._wnck_screen = None
+        self._attach_scripts: Tuple[str, ...] = self._script_candidates(attach_script)
+
+    @staticmethod
+    def _script_candidates(attach_script: Optional[Path]) -> Tuple[str, ...]:
+        if attach_script is None:
+            return ()
+        raw = str(attach_script)
+        try:
+            resolved = str(attach_script.resolve())
+        except OSError:
+            resolved = raw
+        return (raw,) if resolved == raw else (raw, resolved)
 
     def _ensure_loaded(self) -> None:
         if self._initialized:
@@ -75,23 +105,48 @@ class X11WindowManager:
             pass
         return self._wnck_screen
 
-    def _find_window(self, window_class: str):
-        screen = self._refresh()
-        if screen is None or not window_class:
+    def _cmdline_entry_id(
+        self, pid: int, cache: Dict[int, Optional[str]]
+    ) -> Optional[str]:
+        if pid <= 0:
             return None
-        target = window_class.casefold()
-        for win in screen.get_windows():
+        if pid not in cache:
+            argv = process_cmdline(pid)
+            cache[pid] = (
+                entry_id_from_cmdline(argv, self._attach_scripts) if argv else None
+            )
+        return cache[pid]
+
+    def _ordered_windows(self, screen) -> List:
+        windows = list(screen.get_windows())
+        if self._wnck is None:
+            return windows
+        normal_type = self._wnck.WindowType.NORMAL
+        return sorted(windows, key=lambda w: 0 if w.get_window_type() == normal_type else 1)
+
+    def _find_window(self, entry_id: str, window_pid: Optional[int] = None):
+        screen = self._refresh()
+        if screen is None or not entry_id:
+            return None
+        legacy_class = window_class_for_entry(entry_id).casefold()
+        cmdline_cache: Dict[int, Optional[str]] = {}
+        for win in self._ordered_windows(screen):
+            pid = int(win.get_pid() or 0)
+            if window_pid is not None and window_pid > 0 and pid == window_pid:
+                return win
+            if self._cmdline_entry_id(pid, cmdline_cache) == entry_id:
+                return win
             inst = (win.get_class_instance_name() or "").casefold()
             grp = (win.get_class_group_name() or "").casefold()
-            if inst == target or grp == target:
+            if inst == legacy_class or grp == legacy_class:
                 return win
         return None
 
-    def has_window(self, window_class: str) -> bool:
-        return self._find_window(window_class) is not None
+    def has_window(self, entry_id: str, window_pid: Optional[int] = None) -> bool:
+        return self._find_window(entry_id, window_pid=window_pid) is not None
 
-    def activate(self, window_class: str) -> bool:
-        win = self._find_window(window_class)
+    def activate(self, entry_id: str, window_pid: Optional[int] = None) -> bool:
+        win = self._find_window(entry_id, window_pid=window_pid)
         if win is None:
             return False
         ts = self._timestamp()
@@ -107,22 +162,24 @@ class X11WindowManager:
             win.activate(ts)
             return True
         except Exception as exc:
-            LOG.write(f"x11 activate failed for {window_class}: {exc}")
+            LOG.write(f"x11 activate failed for {entry_id}: {exc}")
             return False
 
-    def close(self, window_class: str) -> bool:
-        win = self._find_window(window_class)
+    def close(self, entry_id: str, window_pid: Optional[int] = None) -> bool:
+        win = self._find_window(entry_id, window_pid=window_pid)
         if win is None:
             return False
         try:
             win.close(self._timestamp())
             return True
         except Exception as exc:
-            LOG.write(f"x11 close failed for {window_class}: {exc}")
+            LOG.write(f"x11 close failed for {entry_id}: {exc}")
             return False
 
-    def apply_geometry(self, window_class: str, frame: Frame) -> bool:
-        win = self._find_window(window_class)
+    def apply_geometry(
+        self, entry_id: str, frame: Frame, window_pid: Optional[int] = None
+    ) -> bool:
+        win = self._find_window(entry_id, window_pid=window_pid)
         if win is None or not frame.is_usable or self._wnck is None:
             return False
         try:
@@ -144,27 +201,47 @@ class X11WindowManager:
             )
             return True
         except Exception as exc:
-            LOG.write(f"x11 set_geometry failed for {window_class}: {exc}")
+            LOG.write(f"x11 set_geometry failed for {entry_id}: {exc}")
             return False
 
-    def frames(self, wanted_classes: Iterable[str]) -> Dict[str, WindowFrame]:
+    def frames(
+        self,
+        wanted_entries: Iterable[str],
+        entry_pids: Optional[Dict[str, int]] = None,
+    ) -> Dict[str, WindowFrame]:
         screen = self._refresh()
         if screen is None:
             return {}
-        lookup = {c.casefold(): c for c in wanted_classes if c}
-        if not lookup:
+        wanted = {eid for eid in wanted_entries if eid}
+        if not wanted:
             return {}
+        pid_to_entry = {
+            int(pid): eid
+            for eid, pid in (entry_pids or {}).items()
+            if eid in wanted and pid and int(pid) > 0
+        }
+        legacy_to_entry = {
+            window_class_for_entry(eid).casefold(): eid for eid in wanted
+        }
+        cmdline_cache: Dict[int, Optional[str]] = {}
         out: Dict[str, WindowFrame] = {}
-        for win in screen.get_windows():
-            inst = (win.get_class_instance_name() or "").casefold()
-            grp = (win.get_class_group_name() or "").casefold()
-            canonical = lookup.get(inst) or lookup.get(grp)
-            if not canonical:
+        for win in self._ordered_windows(screen):
+            pid = int(win.get_pid() or 0)
+            entry_id = pid_to_entry.get(pid)
+            if entry_id is None:
+                cand = self._cmdline_entry_id(pid, cmdline_cache)
+                if cand in wanted:
+                    entry_id = cand
+            if entry_id is None:
+                inst = (win.get_class_instance_name() or "").casefold()
+                grp = (win.get_class_group_name() or "").casefold()
+                entry_id = legacy_to_entry.get(inst) or legacy_to_entry.get(grp)
+            if not entry_id or entry_id in out:
                 continue
             try:
                 x, y, w, h = win.get_geometry()
-                out[canonical] = WindowFrame(
-                    window_class=canonical,
+                out[entry_id] = WindowFrame(
+                    entry_id=entry_id,
                     frame=Frame(x=float(x), y=float(y), w=float(w), h=float(h)),
                     minimized=bool(win.is_minimized()),
                 )

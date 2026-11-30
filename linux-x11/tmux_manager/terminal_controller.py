@@ -42,8 +42,6 @@ def build_wezterm_command(
         'window_close_confirmation="NeverPrompt"',
         "start",
         "--always-new-process",
-        "--class",
-        entry.window_class,
     ]
     if frame is not None and frame.is_usable:
         argv.extend(["--position", f"{int(round(frame.x))},{int(round(frame.y))}"])
@@ -74,22 +72,23 @@ class TerminalController:
         window_manager: Optional[X11WindowManager] = None,
     ) -> None:
         self.paths = paths
-        self.wm = window_manager if window_manager is not None else X11WindowManager()
+        self.wm = (
+            window_manager
+            if window_manager is not None
+            else X11WindowManager(attach_script=self.paths.attach_script_path)
+        )
 
     def _wezterm_bin(self) -> Optional[str]:
         return shutil.which("wezterm") or (
             "/usr/bin/wezterm" if os.path.exists("/usr/bin/wezterm") else None
         )
 
-    def _spawn_env(self, window_class: Optional[str] = None) -> Dict[str, str]:
+    def _spawn_env(self) -> Dict[str, str]:
         env = dict(os.environ)
         for key in _STRIP_ENV_KEYS:
             env.pop(key, None)
         env["TMUX_MANAGER_DIR"] = str(self.paths.support_dir)
-        if window_class:
-            env["TMUX_MANAGER_WINDOW_CLASS"] = window_class
-        else:
-            env.pop("TMUX_MANAGER_WINDOW_CLASS", None)
+        env.pop("TMUX_MANAGER_WINDOW_CLASS", None)
         return env
 
     def create_window(
@@ -109,12 +108,12 @@ class TerminalController:
             frame=frame,
         )
         try:
-            subprocess.Popen(
+            proc = subprocess.Popen(
                 argv,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                env=self._spawn_env(entry.window_class),
+                env=self._spawn_env(),
                 start_new_session=True,
             )
         except OSError as exc:
@@ -123,25 +122,33 @@ class TerminalController:
             on_done(msg)
             return
 
-        LOG.write(f"created window for {entry.address} class={entry.window_class}")
+        LOG.write(f"created window for {entry.address} entry={entry.id} pid={proc.pid}")
         if frame is not None and frame.is_usable and self.wm.available and GLib is not None:
-            self._schedule_geometry_apply(entry.window_class, frame, attempts=30)
+            self._schedule_geometry_apply(
+                entry.id, frame, attempts=30, window_pid=proc.pid
+            )
         on_done(None)
 
     def _schedule_geometry_apply(
-        self, window_class: str, frame: Frame, attempts: int
+        self,
+        entry_id: str,
+        frame: Frame,
+        attempts: int,
+        window_pid: Optional[int] = None,
     ) -> None:
         if attempts <= 0 or GLib is None:
             return
 
         def tick() -> bool:
-            if self.wm.apply_geometry(window_class, frame):
+            if self.wm.apply_geometry(entry_id, frame, window_pid=window_pid):
                 LOG.write(
                     f"applied saved frame {frame.x:.0f},{frame.y:.0f} "
-                    f"{frame.w:.0f}x{frame.h:.0f} to {window_class}"
+                    f"{frame.w:.0f}x{frame.h:.0f} to {entry_id}"
                 )
                 return False
-            self._schedule_geometry_apply(window_class, frame, attempts - 1)
+            self._schedule_geometry_apply(
+                entry_id, frame, attempts - 1, window_pid=window_pid
+            )
             return False
 
         GLib.timeout_add(100, tick)
@@ -160,7 +167,7 @@ class TerminalController:
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                env=self._spawn_env(None),
+                env=self._spawn_env(),
                 start_new_session=True,
             )
             LOG.write(f"opened plain ssh window for {entry.address}")
@@ -171,17 +178,26 @@ class TerminalController:
             on_done(msg)
 
     def activate(
-        self, window_class: str, on_done: Callable[[bool], None]
+        self,
+        entry_id: str,
+        on_done: Callable[[bool], None],
+        window_pid: Optional[int] = None,
     ) -> None:
-        found = self.wm.activate(window_class)
+        found = self.wm.activate(entry_id, window_pid=window_pid)
         on_done(found)
 
-    def close_window(self, window_class: str) -> None:
-        if window_class:
-            self.wm.close(window_class)
+    def close_window(
+        self, entry_id: str, window_pid: Optional[int] = None
+    ) -> None:
+        if entry_id:
+            self.wm.close(entry_id, window_pid=window_pid)
 
-    def frames(self, window_classes: Iterable[str]) -> Dict[str, WindowFrame]:
-        return self.wm.frames(window_classes)
+    def frames(
+        self,
+        entry_ids: Iterable[str],
+        entry_pids: Optional[Dict[str, int]] = None,
+    ) -> Dict[str, WindowFrame]:
+        return self.wm.frames(entry_ids, entry_pids=entry_pids)
 
     def monitor_workareas(self):
         return self.wm.monitor_workareas()

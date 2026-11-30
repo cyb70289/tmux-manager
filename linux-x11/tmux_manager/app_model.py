@@ -20,7 +20,7 @@ from .frame_clamp import clamp_frame
 from .log import LOG, install_wrapper
 from .paths import Paths
 from .shell import run_command
-from .state_store import StateStore, WrapperState
+from .state_store import StateStore, WrapperState, process_ppid
 from .terminal_controller import TerminalController
 
 try:
@@ -174,6 +174,12 @@ class AppModel:
     def live_state(self, entry: Entry) -> Optional[WrapperState]:
         return self.states.get(entry.id)
 
+    @staticmethod
+    def _window_pid_for(state: Optional[WrapperState]) -> Optional[int]:
+        if state is None:
+            return None
+        return process_ppid(state.wrapper_pid)
+
     # MARK: - Operations
 
     def open(self, entry: Entry) -> None:
@@ -182,7 +188,6 @@ class AppModel:
             return
         state = self.states.get(current.id)
         if state is not None:
-            window_class = state.window_class or current.window_class
             self.busy.add(current.id)
             self._notify()
 
@@ -201,7 +206,9 @@ class AppModel:
                     self.busy.discard(current.id)
                     self._create_window(current)
 
-            self.controller.activate(window_class, _after_activate)
+            self.controller.activate(
+                current.id, _after_activate, window_pid=self._window_pid_for(state)
+            )
             return
 
         self._create_window(current)
@@ -348,11 +355,12 @@ class AppModel:
     def remove(self, entry: Entry, kill_remote_session: bool) -> None:
         state = self.states.pop(entry.id, None)
         if state is not None:
+            window_pid = self._window_pid_for(state)
             try:
                 os.kill(state.wrapper_pid, signal.SIGTERM)
             except OSError:
                 pass
-            self.controller.close_window(state.window_class or entry.window_class)
+            self.controller.close_window(entry.id, window_pid=window_pid)
             try:
                 self.paths.state_path(entry.id).unlink()
             except OSError:
@@ -370,13 +378,14 @@ class AppModel:
         state = self.states.get(entry.id)
         if state is None or entry.id in self.busy:
             return
+        window_pid = self._window_pid_for(state)
         self.capture_frames()
         self._store_frames_now()
         try:
             os.kill(state.wrapper_pid, signal.SIGTERM)
         except OSError:
             pass
-        self.controller.close_window(state.window_class or entry.window_class)
+        self.controller.close_window(entry.id, window_pid=window_pid)
         self.states.pop(entry.id, None)
         try:
             self.paths.state_path(entry.id).unlink()
@@ -431,17 +440,15 @@ class AppModel:
     def capture_frames(self) -> None:
         if not self.states:
             return
-        class_to_entry: Dict[str, str] = {}
+        entry_pids: Dict[str, int] = {}
         for entry_id, state in self.states.items():
-            entry = self.config.entry(entry_id)
-            window_class = state.window_class or (entry.window_class if entry else None)
-            if window_class:
-                class_to_entry[window_class] = entry_id
-        if not class_to_entry:
-            return
-        for window_class, wframe in self.controller.frames(class_to_entry.keys()).items():
-            entry_id = class_to_entry.get(window_class)
-            if not entry_id or wframe.minimized or not wframe.frame.is_usable:
+            pid = self._window_pid_for(state)
+            if pid is not None:
+                entry_pids[entry_id] = pid
+        for entry_id, wframe in self.controller.frames(
+            self.states.keys(), entry_pids=entry_pids
+        ).items():
+            if wframe.minimized or not wframe.frame.is_usable:
                 continue
             if self._frames.get(entry_id) != wframe.frame:
                 self._frames[entry_id] = wframe.frame
