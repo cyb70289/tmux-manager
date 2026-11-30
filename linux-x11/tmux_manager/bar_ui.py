@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Callable, Dict, Optional, Tuple
 
 import gi
@@ -291,6 +292,10 @@ class BarWindow(Gtk.Window):
 
     def _configure_window(self) -> None:
         self.set_title("TmuxManager")
+        self.set_wmclass("tmux-manager", "TmuxManager")
+        icon_path = Path(__file__).resolve().parent.parent / "resources" / "tmux-manager.svg"
+        Gtk.Window.set_default_icon_from_file(str(icon_path))
+        self.set_icon_from_file(str(icon_path))
         self.set_role("tmux-manager-bar")
         self.get_style_context().add_class("tm-bar-window")
         self.set_decorated(False)

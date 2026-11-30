@@ -33,7 +33,11 @@ def build_wezterm_command(
     argv = [
         wezterm_bin,
         "--config",
-        'exit_behavior="Close"',
+        # CLI config overrides are Lua expressions. Register a managed-only
+        # formatter while retaining the user's other WezTerm configuration.
+        'exit_behavior=(function() require("wezterm").on("format-window-title", '
+        'function(tab, pane) return pane.user_vars.tmux_manager_title end); '
+        'return "Close" end)()',
         "--config",
         'window_close_confirmation="NeverPrompt"',
         "start",

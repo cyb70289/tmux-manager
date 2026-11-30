@@ -148,6 +148,11 @@ while :; do
         exit 65
     fi
 
+    # The managed window formatter reads this user variable instead of the
+    # remote program's OSC title. Base64 keeps names safe inside the escape.
+    printf '\033]1337;SetUserVar=tmux_manager_title=%s\007' \
+        "$(printf '%s' "$DISPLAY_NAME" | base64 -w 0)"
+
     SSH_OPTS=( -o ServerAliveInterval=30 -o ServerAliveCountMax=20 -o ConnectTimeout=10 )
     if [ "${#EXTRA_SSH_OPTS[@]}" -gt 0 ]; then
         SSH_OPTS+=( "${EXTRA_SSH_OPTS[@]}" )

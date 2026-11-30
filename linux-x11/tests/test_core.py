@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import os
 import signal
 import stat
@@ -116,13 +117,15 @@ class CoreTests(unittest.TestCase):
                 paths,
             )
 
-            entry = Entry(id="e-wrap", host="dummyhost", session="work", detach_other_clients=True)
+            entry = Entry(id="e-wrap", name="bd678", host="dummyhost", session="work", detach_other_clients=True)
             ConfigStore(paths).save(Config(entries=[entry]))
 
             fake_ssh = Path(tmp) / "fake_ssh.sh"
             fake_ssh.write_text("#!/bin/bash\nsleep 30\n", encoding="utf-8")
             os.chmod(fake_ssh, stat.S_IRWXU)
 
+            console_output = Path(tmp) / "console.txt"
+            output = console_output.open("wb")
             env = dict(
                 os.environ,
                 TMUX_MANAGER_DIR=str(paths.support_dir),
@@ -132,7 +135,7 @@ class CoreTests(unittest.TestCase):
             proc = subprocess.Popen(
                 [str(paths.attach_script_path), entry.id],
                 stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
+                stdout=output,
                 stderr=subprocess.DEVNULL,
                 env=env,
             )
@@ -146,7 +149,14 @@ class CoreTests(unittest.TestCase):
                         break
                     time.sleep(0.05)
                 self.assertIsNotNone(first_ssh_pid)
+                self.assertIn(
+                    b'\x1b]1337;SetUserVar=tmux_manager_title='
+                    + base64.b64encode(b'bd678') + b'\x07',
+                    console_output.read_bytes(),
+                )
 
+                entry.name = "renamed"
+                ConfigStore(paths).save(Config(entries=[entry]))
                 os.kill(proc.pid, signal.SIGUSR1)
                 new_ssh_pid = None
                 for _ in range(40):
@@ -156,9 +166,15 @@ class CoreTests(unittest.TestCase):
                         break
                     time.sleep(0.05)
                 self.assertIsNotNone(new_ssh_pid)
+                self.assertIn(
+                    b'\x1b]1337;SetUserVar=tmux_manager_title='
+                    + base64.b64encode(b'renamed') + b'\x07',
+                    console_output.read_bytes(),
+                )
             finally:
                 proc.terminate()
                 proc.wait(timeout=5)
+                output.close()
 
             self.assertEqual(StateStore(paths).live_states(), {})
 

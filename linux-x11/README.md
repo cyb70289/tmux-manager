@@ -18,6 +18,7 @@ Launching `tmux-manager` while already running raises the existing bar.
 
 - `+` (or `Ctrl+N`) adds an entry (`Name`, `SSH host`, `tmux session`, optional `tmux path` / `Extra ssh options` / `-D`).
 - Click a gray pill to open a WezTerm console, or a green pill to raise/unminimize the existing window (switching workspace if needed). Spinner = opening or reconnecting.
+- Managed console window captions use the entry's `Name` (e.g. `bd678`), falling back to `host:session` (without the SSH username). After renaming an open entry, reconnect or reopen its console to refresh the caption.
 - Green pill shows `⟳`: restarts `ssh` in the same window. Right-click → `Close` / `Plain SSH` / `Edit…` / `Remove…`.
 - `Plain SSH` opens an unmanaged WezTerm window running `ssh` to the entry's host with its `ssh_options`.
 - `Close` captures and saves the window's X11 geometry immediately, then closes the window while leaving the remote tmux session running.
@@ -35,7 +36,7 @@ tmux-manager (GTK 3 + Wnck) ──spawn──► wezterm start --always-new-proc
           raises/captures/closes via X11 EWMH
 ```
 
-- Each entry launches with its own `--always-new-process --class tmux-manager-<id>`, inheriting `~/.wezterm.lua` while overriding only `exit_behavior="Close"` and `window_close_confirmation="NeverPrompt"`.
+- Each entry launches with its own `--always-new-process --class tmux-manager-<id>`, inheriting `~/.wezterm.lua` while overriding `exit_behavior="Close"`, `window_close_confirmation="NeverPrompt"`, and registering a `format-window-title` handler that reads the entry name from a WezTerm user variable.
 - Liveness is file-based: an entry is open when `state/<uuid>.json` exists and `/proc/<pid>/cmdline` still matches `attach.sh <uuid>`.
 - Window frames are captured via `libwnck` on a timer (default 30 s) and on activate/reconnect/close/quit, and restored via `--position` plus EWMH geometry clamped to visible X11 monitor workareas.
 
@@ -70,10 +71,12 @@ Hand edits to `config.json` are picked up within 1 second.
 | `tmux_manager/entry_editor.py` | floating add/edit dialog |
 | `tmux_manager/ipc.py` | Unix socket single-instance and debug server |
 | `resources/attach.sh` | console wrapper |
+| `resources/tmux-manager.svg` | app icon, matching the macOS design in `../tools/MakeIcon.swift` |
 
 ## Gotchas
 
 - X11-only: raising existing windows, bar positioning, and frame capture/restore require X11 EWMH and do not work under Wayland.
+- A custom `format-window-title` handler in `~/.wezterm.lua` takes precedence over entry captions; plain SSH windows keep their normal titles.
 - Frame restore is best-effort: some window managers (and remote XQuartz) may adjust or clamp requested window positions/sizes.
 - Spawning WezTerm strips `WEZTERM_UNIX_SOCKET`, `WEZTERM_PANE`, `TMUX`, and `TMUX_PANE` from the child environment so managed windows never attach to a parent terminal session.
 - `--debug` (or creating an empty `debug` file in the support dir) enables scripted control via `./tmux-manager --send '{"action":"status"}'`.
