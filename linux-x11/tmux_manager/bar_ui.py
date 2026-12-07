@@ -17,6 +17,8 @@ from .log import LOG
 
 _LABEL_CHAR_LIMIT = 10
 _BAR_HEIGHT = 44
+_BAR_PAD_X = 12
+_BAR_PAD_Y = 8
 _FRAME_SETTLE_MS = 300
 _FRAME_REPOSITION_SETTLE_MS = 150
 
@@ -332,8 +334,13 @@ class BarWindow(Gtk.Window):
         self._scroll.set_shadow_type(Gtk.ShadowType.NONE)
         self._scroll.set_propagate_natural_width(True)
         self._scroll.set_propagate_natural_height(True)
+        self._scroll.set_margin_start(_BAR_PAD_X)
+        self._scroll.set_margin_end(_BAR_PAD_X)
+        self._scroll.set_margin_top(_BAR_PAD_Y)
+        self._scroll.set_margin_bottom(_BAR_PAD_Y)
 
         self._row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self._row.set_halign(Gtk.Align.CENTER)
         self._row.set_valign(Gtk.Align.CENTER)
 
         self._error_box = Gtk.EventBox()
@@ -512,11 +519,14 @@ class BarWindow(Gtk.Window):
         max_width = max(200.0, visible.w - 40.0)
 
         _, row_nat = self._row.get_preferred_size()
-        content_w = float(max(120, row_nat.width + 24))
+        content_w = float(max(120, row_nat.width + _BAR_PAD_X * 2))
         width = min(content_w, max_width)
-        height = float(max(_BAR_HEIGHT, row_nat.height + 16))
+        height = float(max(_BAR_HEIGHT, row_nat.height + _BAR_PAD_Y * 2))
 
-        self._scroll.set_size_request(int(max(96, width - 22)), int(height - 14))
+        self._scroll.set_size_request(
+            int(max(96, width - _BAR_PAD_X * 2)),
+            int(max(1, height - _BAR_PAD_Y * 2)),
+        )
 
         if initial:
             origin = self.model.bar_origin

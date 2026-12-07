@@ -273,6 +273,14 @@ class CoreTests(unittest.TestCase):
                 start_sz = tuple(bar.get_size())
                 self.assertEqual(start_pos[0] + start_sz[0], right_edge)
 
+                children = bar._row.get_children()
+                first_x, _ = children[0].translate_coordinates(bar, 0, 0)
+                last_x, _ = children[-1].translate_coordinates(bar, 0, 0)
+                left_gap = first_x
+                right_gap = start_sz[0] - (last_x + children[-1].get_allocation().width)
+                self.assertGreater(left_gap, 0)
+                self.assertLessEqual(abs(left_gap - right_gap), 1)
+
                 # Clicking entry enters busy state (spinner widens pill)
                 model.busy.add(entry.id)
                 model._notify()
