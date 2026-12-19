@@ -1,6 +1,6 @@
 // Posts a debug action to a TmuxManager instance launched with --debug.
 // Usage: osascript -l JavaScript tools/post-debug.js <action> [value] [kill]
-//   open|reconnect|remove <entry-uuid> [1]
+//   open|plain|reconnect|remove <entry-uuid> [1]
 //   add <entry-json>
 //   sheet | closesheet (aliases: editor | closeeditor) | reload | capture | windows
 //   sizebar <x> <y> <w> <h>

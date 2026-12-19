@@ -87,6 +87,7 @@ public final class ConfigStore {
         let options = entry.sshOptions.map(Quote.shell).joined(separator: " ")
         lines.append("EXTRA_SSH_OPTS=( \(options) )")
         lines.append("DETACH_OTHER_CLIENTS=\(entry.detachOtherClients ? 1 : 0)")
+        lines.append("IS_LOCAL=\(entry.isLocal ? 1 : 0)")
         return lines.joined(separator: "\n") + "\n"
     }
 

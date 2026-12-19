@@ -72,7 +72,7 @@ final class EntryEditor: NSObject, NSWindowDelegate {
         grid.column(at: 1).xPlacement = .fill
         grid.rowAlignment = .firstBaseline
 
-        var hintText = "Leave Name empty to show host:session. Host may be an ~/.ssh/config alias or user@host."
+        var hintText = "Leave Name empty to show host:session. Host may be an ~/.ssh/config alias or user@host; localhost or 127.x.x.x opens a local tmux session without ssh."
         if let original, model.isActive(original) {
             hintText += " This console is open: host/session changes apply after a reconnect."
         }
@@ -225,7 +225,9 @@ final class EntryEditor: NSObject, NSWindowDelegate {
         statusLabel.textColor = .secondaryLabelColor
         statusLabel.stringValue = "Testing \(entry.host)…"
         DispatchQueue.global(qos: .userInitiated).async {
-            let result = SSHProbe.check(host: entry.host, sshOptions: entry.sshOptions)
+            let result = SSHProbe.check(host: entry.host,
+                                        sshOptions: entry.sshOptions,
+                                        tmuxPath: entry.effectiveTmuxPath)
             DispatchQueue.main.async {
                 self.testButton.isEnabled = true
                 self.statusLabel.stringValue = result.summary

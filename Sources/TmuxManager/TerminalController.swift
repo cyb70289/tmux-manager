@@ -30,14 +30,15 @@ final class TerminalController {
         }
     }
 
-    /// Plain ssh window for the "Plain SSH" shortcut: no wrapper, no state file, no frame.
+    /// Plain window for the "Plain SSH" shortcut: ssh for remote entries, a local
+    /// login shell for local ones. No wrapper, no state file, no frame.
     func openShellWindow(entry: Entry, completion: @escaping (Result<Void, NSError>) -> Void) {
         queue.async {
             Self.ensureITermRunning()
-            let script = AppleScripts.shellWindow(command: entry.plainSSHCommand)
+            let script = AppleScripts.shellWindow(command: entry.plainWindowCommand)
             Self.run(script: script,
-                     success: "opened plain ssh window for \(entry.address)",
-                     failureContext: "Could not open a plain ssh window",
+                     success: "opened plain window for \(entry.address)",
+                     failureContext: "Could not open a plain window",
                      completion: completion)
         }
     }

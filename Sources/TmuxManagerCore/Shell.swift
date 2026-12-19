@@ -86,13 +86,17 @@ public struct ProbeResult {
         case failed(String)
     }
     public var kind: Kind
+    public var isLocal: Bool = false
 
     public var isBlocking: Bool { false }
 
     public var summary: String {
         switch kind {
-        case .ok(let version): return "Connected. Remote tmux: \(version)"
-        case .tmuxMissing: return "Connected, but tmux was not found on the remote host."
+        case .ok(let version):
+            return isLocal ? "Local tmux: \(version)" : "Connected. Remote tmux: \(version)"
+        case .tmuxMissing:
+            return isLocal ? "tmux was not found on this Mac."
+                             : "Connected, but tmux was not found on the remote host."
         case .unverified(let why): return "Could not verify automatically (\(why)). You can still save."
         case .failed(let why): return "Connection failed: \(why)"
         }
@@ -103,9 +107,13 @@ public enum SSHProbe {
     /// Advisory check; never throws, never blocks saving.
     public static func check(host: String,
                              sshOptions: [String] = [],
+                             tmuxPath: String = "tmux",
                              timeout: TimeInterval = 25) -> ProbeResult {
         guard Validation.isValidHost(host) else {
             return ProbeResult(kind: .failed("invalid host"))
+        }
+        if Validation.isLocalHost(host) {
+            return LocalTmux.probe(configuredPath: tmuxPath, timeout: timeout)
         }
         var args = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
         args += sshOptions

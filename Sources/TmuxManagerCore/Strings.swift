@@ -53,4 +53,19 @@ public enum Validation {
         guard let at = host.lastIndex(of: "@") else { return host }
         return String(host[host.index(after: at)...])
     }
+
+    /// True when the host names this machine: `localhost` or a `127.a.b.c` IPv4
+    /// loopback literal, case-insensitively and ignoring any `user@` prefix.
+    public static func isLocalHost(_ host: String) -> Bool {
+        let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = bareHost(trimmed).lowercased()
+        if name == "localhost" { return true }
+        let parts = name.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4, parts[0] == "127" else { return false }
+        return parts.allSatisfy { part in
+            !part.isEmpty
+                && part.allSatisfy { $0.isASCII && $0.isNumber }
+                && (Int(part) ?? 256) <= 255
+        }
+    }
 }

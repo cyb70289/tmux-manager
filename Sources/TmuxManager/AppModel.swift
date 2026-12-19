@@ -341,6 +341,22 @@ final class AppModel {
 
     private func killRemote(_ entry: Entry) {
         DispatchQueue.global(qos: .userInitiated).async {
+            if entry.isLocal {
+                guard let tmux = LocalTmux.resolve(configured: entry.effectiveTmuxPath) else {
+                    Log.shared.write("could not kill local tmux session \(entry.address): tmux not found")
+                    return
+                }
+                let args = LocalTmux.commandArguments(tmux, ["kill-session", "-t", entry.session])
+                let result = Shell.run("/usr/bin/env", args, timeout: 30)
+                if result.status == 0 {
+                    Log.shared.write("killed local tmux session \(entry.address)")
+                } else {
+                    let text = result.combined
+                    Log.shared.write("could not kill local tmux session \(entry.address): "
+                                     + (text.isEmpty ? "tmux exited \(result.status)" : text))
+                }
+                return
+            }
             var args = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
             args += entry.sshOptions
             args += [entry.host, "\(entry.effectiveTmuxPath) kill-session -t \(Quote.shell(entry.session))"]

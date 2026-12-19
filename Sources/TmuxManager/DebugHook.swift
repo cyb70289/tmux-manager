@@ -61,6 +61,7 @@ final class DebugHook {
         }
         switch action {
         case "open": model.open(entry)
+        case "plain": model.openPlainSSH(entry)
         case "reconnect": model.reconnect(entry)
         case "close": model.closeConsole(entry)
         case "remove": model.remove(entry, killRemoteSession: info["kill"] == "1")

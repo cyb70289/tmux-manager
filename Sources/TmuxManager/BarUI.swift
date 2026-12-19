@@ -211,8 +211,9 @@ final class EntryButton: NSControl {
         menu.addItem(close)
 
         menu.addItem(.separator())
-        // Shortcut only: creates a plain ssh window, nothing tracked.
-        let plainSSH = NSMenuItem(title: "Plain SSH", action: #selector(plainSSHFromMenu), keyEquivalent: "")
+        // Shortcut only: creates a plain ssh (or local shell) window, nothing tracked.
+        let plainSSH = NSMenuItem(title: entry.isLocal ? "Plain Shell" : "Plain SSH",
+                                  action: #selector(plainSSHFromMenu), keyEquivalent: "")
         plainSSH.target = self
         menu.addItem(plainSSH)
 

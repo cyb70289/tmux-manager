@@ -84,6 +84,26 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(overflow.x, 65)
     }
 
+    func testLocalHostDetectionAndEnv() {
+        for host in ["localhost", "LOCALHOST", "user@localhost", "127.0.0.1", "cyb@127.0.0.1", "127.5.6.7"] {
+            XCTAssertTrue(Validation.isLocalHost(host), host)
+        }
+        for host in ["localhost.example.com", "127.example.com", "localhost:2222", "127.0.0.256",
+                     "10.0.0.1", "::1"] {
+            XCTAssertFalse(Validation.isLocalHost(host), host)
+        }
+
+        let store = ConfigStore(paths: Paths(supportDir: URL(fileURLWithPath: NSTemporaryDirectory())))
+        let local = Entry(host: "cyb@localhost", session: "main")
+        let remote = Entry(host: "devbox", session: "main")
+        let localEnv = store.envContents(for: local)
+        XCTAssertTrue(localEnv.contains("IS_LOCAL=1"), localEnv)
+        XCTAssertTrue(localEnv.contains("HOST='cyb@localhost'"), localEnv)
+        XCTAssertTrue(store.envContents(for: remote).contains("IS_LOCAL=0"))
+        XCTAssertFalse(local.plainWindowCommand.contains("/usr/bin/ssh"), local.plainWindowCommand)
+        XCTAssertTrue(remote.plainWindowCommand.contains("/usr/bin/ssh"))
+    }
+
     func testStateStoreDropsStaleFiles() throws {
         let dir = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("tm-state-\(UUID().uuidString)")

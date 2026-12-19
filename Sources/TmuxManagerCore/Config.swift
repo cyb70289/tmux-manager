@@ -114,10 +114,25 @@ public struct Entry: Codable, Equatable, Identifiable {
         return defaultDisplayName
     }
 
+    /// True when the host is this machine (`localhost` / `127.*.*.*`): the console
+    /// runs local tmux instead of ssh.
+    public var isLocal: Bool { Validation.isLocalHost(host) }
+
     /// Plain interactive ssh to the host, for the "Plain SSH" menu shortcut. Every
     /// token is shell-quoted; `-D` is tmux-only and deliberately not applied.
     public var plainSSHCommand: String {
         (["/usr/bin/ssh"] + sshOptions + [host]).map(Quote.shell).joined(separator: " ")
+    }
+
+    /// Command for the "Plain SSH" shortcut: plain ssh for remote entries, a plain
+    /// local login shell for local ones (never ssh to localhost).
+    public var plainWindowCommand: String {
+        isLocal ? plainShellCommand : plainSSHCommand
+    }
+
+    /// Plain local login shell, used instead of ssh for local entries.
+    public var plainShellCommand: String {
+        "\(Quote.shell(LocalTmux.loginShell())) -l"
     }
 
     public var defaultDisplayName: String {

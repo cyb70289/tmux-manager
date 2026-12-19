@@ -23,6 +23,8 @@ RESET_SEQ=$'\033[0m\033[?1l\033>\033[?1000l\033[?1002l\033[?1003l\033[?1004l\033
 SSH_PID=""
 RECONNECT_REQUESTED=0
 STARTED_AT=$(/bin/date +%s)
+CONNECTION_LABEL="ssh"
+LOGIN_SHELL="/bin/zsh"
 
 log() {
     printf '%s [%s] %s\n' "$(/bin/date -u +%FT%TZ)" "$ENTRY_ID" "$*" >>"$LOG_FILE" 2>/dev/null || true
@@ -80,6 +82,53 @@ kill_ssh() {
     fi
 }
 
+normalize_login_shell() {
+    local candidate="${SHELL:-}"
+    case "$candidate" in
+        /*)
+            if [ -x "$candidate" ]; then
+                case "$(/usr/bin/basename "$candidate")" in
+                    bash|zsh|sh|ksh|dash) LOGIN_SHELL="$candidate"; return 0 ;;
+                esac
+            fi
+            ;;
+    esac
+    LOGIN_SHELL="/bin/zsh"
+}
+
+# Resolve the local tmux executable: explicit path if configured, otherwise a
+# login-shell lookup so Homebrew's PATH works inside a GUI-launched app.
+resolve_local_tmux() {
+    local configured="$1" found dir
+    normalize_login_shell
+    case "$configured" in
+        */*)
+            if [ -x "$configured" ]; then printf '%s' "$configured"; return 0; fi
+            return 1
+            ;;
+    esac
+    found=$("$LOGIN_SHELL" -lc 'command -v -- "$1"' tmux-manager "$configured" 2>/dev/null | /usr/bin/tail -n 1)
+    if [ -n "$found" ] && [ -x "$found" ]; then printf '%s' "$found"; return 0; fi
+    for dir in /opt/homebrew/bin /usr/local/bin /usr/bin /bin; do
+        if [ -x "$dir/$configured" ]; then printf '%s' "$dir/$configured"; return 0; fi
+    done
+    return 1
+}
+
+wait_for_retry() {
+    printf '\n'
+    printf '%s\n' "$1"
+    printf '[Enter] retry   [Ctrl-C] close window\n'
+    # bash 3.2 reports a read timeout as status 1, the same as EOF, so this
+    # loop simply keeps waiting: a reconnect request is noticed within a
+    # second and a closed window is handled by the HUP trap.
+    while [ "${RECONNECT_REQUESTED}" = "0" ]; do
+        if read -r -t 1 _ </dev/tty 2>/dev/null; then
+            break
+        fi
+    done
+}
+
 on_usr1() {
     RECONNECT_REQUESTED=1
     kill_ssh
@@ -111,7 +160,8 @@ trap on_exit EXIT
 
 # PIDs of iTerm2 sessions are children of the iTerm daemon; make sure we always
 # have a tty even if the caller redirected something.
-TTY_NAME=$(/usr/bin/tty 2>/dev/null | /usr/bin/sed 's|^/dev/||')
+TTY_DEV=$(/usr/bin/tty 2>/dev/null || true)
+TTY_NAME=$(printf '%s' "$TTY_DEV" | /usr/bin/sed 's|^/dev/||')
 ITERM_GUID="${ITERM_SESSION_ID#*:}"
 : "${ITERM_GUID:=}"
 
@@ -128,22 +178,48 @@ while :; do
         exit 0
     fi
 
-    SSH_OPTS=( -o ServerAliveInterval=30 -o ServerAliveCountMax=20 -o ConnectTimeout=10 )
-    if [ "${#EXTRA_SSH_OPTS[@]}" -gt 0 ]; then
-        SSH_OPTS+=( "${EXTRA_SSH_OPTS[@]}" )
+    if [ "${IS_LOCAL:-0}" = "1" ]; then
+        CONNECTION_LABEL="tmux"
+        TMUX_BIN=$(resolve_local_tmux "$TMUX_PATH") || TMUX_BIN=""
+        if [ -z "$TMUX_BIN" ]; then
+            log "local tmux not found (path=$TMUX_PATH)"
+            wait_for_retry "tmux was not found on this Mac (path: $TMUX_PATH). Install tmux or set tmux path in the entry."
+            continue
+        fi
+        LOCAL_ARGS=( new-session -A )
+        if [ "${DETACH_OTHER_CLIENTS:-0}" = "1" ]; then
+            LOCAL_ARGS+=( -D )
+        fi
+        LOCAL_ARGS+=( -s "$SESSION" )
+        log "connect local session=$SESSION tmux=$TMUX_BIN cmd=tmux ${LOCAL_ARGS[*]}"
+        printf 'opening local tmux session %s\n' "$SESSION"
+        # Run through the login shell so the tmux client (and any server it starts)
+        # gets the normal PATH; clear TMUX so a tmux-launched app never targets it.
+        # The real tty device is opened once read-write and dup'd onto stdio: tmux
+        # refuses /dev/tty, and separate read-only/write-only stdio makes the server
+        # attach a read-only tty fd, so nothing is drawn.
+        LOCAL_TTY="${TTY_DEV:-/dev/tty}"
+        "$LOGIN_SHELL" -lc 'unset TMUX TMUX_PANE; exec "$@"' tmux-manager "$TMUX_BIN" "${LOCAL_ARGS[@]}" <>"$LOCAL_TTY" >&0 2>&0 &
+        SSH_PID=$!
+    else
+        CONNECTION_LABEL="ssh"
+        SSH_OPTS=( -o ServerAliveInterval=30 -o ServerAliveCountMax=20 -o ConnectTimeout=10 )
+        if [ "${#EXTRA_SSH_OPTS[@]}" -gt 0 ]; then
+            SSH_OPTS+=( "${EXTRA_SSH_OPTS[@]}" )
+        fi
+
+        REMOTE_CMD="$(printf '%q' "$TMUX_PATH") new-session -A"
+        if [ "${DETACH_OTHER_CLIENTS:-0}" = "1" ]; then
+            REMOTE_CMD="$REMOTE_CMD -D"
+        fi
+        REMOTE_CMD="$REMOTE_CMD -s $(printf '%q' "$SESSION")"
+
+        log "connect host=$HOST session=$SESSION cmd=$REMOTE_CMD"
+        printf 'connecting to %s (tmux session %s)\n' "$HOST" "$SESSION"
+
+        /usr/bin/ssh -t "${SSH_OPTS[@]}" "$HOST" "$REMOTE_CMD" </dev/tty >/dev/tty 2>&1 &
+        SSH_PID=$!
     fi
-
-    REMOTE_CMD="$(printf '%q' "$TMUX_PATH") new-session -A"
-    if [ "${DETACH_OTHER_CLIENTS:-0}" = "1" ]; then
-        REMOTE_CMD="$REMOTE_CMD -D"
-    fi
-    REMOTE_CMD="$REMOTE_CMD -s $(printf '%q' "$SESSION")"
-
-    log "connect host=$HOST session=$SESSION cmd=$REMOTE_CMD"
-    printf 'connecting to %s (tmux session %s)\n' "$HOST" "$SESSION"
-
-    /usr/bin/ssh -t "${SSH_OPTS[@]}" "$HOST" "$REMOTE_CMD" </dev/tty >/dev/tty 2>&1 &
-    SSH_PID=$!
     write_state
 
     RECONNECT_REQUESTED=0
@@ -162,27 +238,17 @@ while :; do
 
     case "$RC" in
         0)
-            log "ssh exited 0 (detached or session ended)"
+            log "$CONNECTION_LABEL exited 0 (detached or session ended)"
             exit 0
             ;;
         137|143)
-            log "ssh exited $RC (killed) - reconnecting"
+            log "$CONNECTION_LABEL exited $RC (killed) - reconnecting"
             printf 'reconnecting...\n'
             continue
             ;;
         *)
-            log "ssh exited $RC"
-            printf '\n'
-            printf 'ssh exited with status %s.\n' "$RC"
-            printf '[Enter] retry   [Ctrl-C] close window\n'
-            # bash 3.2 reports a read timeout as status 1, the same as EOF, so this
-            # loop simply keeps waiting: a reconnect request is noticed within a
-            # second and a closed window is handled by the HUP trap.
-            while [ "${RECONNECT_REQUESTED}" = "0" ]; do
-                if read -r -t 1 _ </dev/tty 2>/dev/null; then
-                    break
-                fi
-            done
+            log "$CONNECTION_LABEL exited $RC"
+            wait_for_retry "$CONNECTION_LABEL exited with status $RC."
             continue
             ;;
     esac
