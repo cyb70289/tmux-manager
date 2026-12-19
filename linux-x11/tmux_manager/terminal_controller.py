@@ -8,6 +8,7 @@ from typing import Callable, Dict, Iterable, List, Optional
 from .config import Entry, Frame
 from .log import LOG
 from .paths import Paths
+from .shell import login_shell
 from .x11_windows import WindowFrame, X11WindowManager
 
 try:
@@ -59,7 +60,7 @@ def build_plain_ssh_command(wezterm_bin: str, entry: Entry) -> List[str]:
         "start",
         "--always-new-process",
         "--",
-        *entry.plain_ssh_argv,
+        *([login_shell(), "-l"] if entry.is_local else entry.plain_ssh_argv),
     ]
 
 
@@ -170,11 +171,11 @@ class TerminalController:
                 env=self._spawn_env(),
                 start_new_session=True,
             )
-            LOG.write(f"opened plain ssh window for {entry.address}")
+            LOG.write(f"opened plain window for {entry.address}")
             on_done(None)
         except OSError as exc:
-            msg = f"Could not open a plain ssh window: {exc}"
-            LOG.write(f"plain ssh failed: {msg}")
+            msg = f"Could not open a plain window: {exc}"
+            LOG.write(f"plain window failed: {msg}")
             on_done(msg)
 
     def activate(

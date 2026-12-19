@@ -1,8 +1,8 @@
 # TmuxManager (Linux X11 + WezTerm)
 
-A floating X11 bar that keeps a list of `host : tmux session` entries and opens each one in its own WezTerm window over `ssh`. Click a pill to open or raise the console, `⟳` to reconnect in place, right-click to close, open plain ssh, edit, or remove.
+A floating X11 bar that keeps a list of `host : tmux session` entries and opens each one in its own WezTerm window, locally or over `ssh`.
 
-Requirements: Ubuntu 22.04 (or similar Linux X11 desktop), `wezterm`, `ssh`, `tmux` on remote hosts, Python 3 with GTK 3 + libwnck3 (`python3-gi`, `gir1.2-gtk-3.0`, `gir1.2-wnck-3.0` — installed by default on Ubuntu desktop).
+Requirements: Ubuntu 22.04 (or similar Linux X11 desktop), `wezterm`, `ssh` for remote entries, `tmux` on each session host, Python 3 with GTK 3 + libwnck3 (`python3-gi`, `gir1.2-gtk-3.0`, `gir1.2-wnck-3.0` — installed by default on Ubuntu desktop).
 
 ## Install and run
 
@@ -16,13 +16,15 @@ Launching `tmux-manager` while already running raises the existing bar.
 
 ## Use
 
-- `+` (or `Ctrl+N`) adds an entry (`Name`, `SSH host`, `tmux session`, optional `tmux path` / `Extra ssh options` / `-D`).
+- `+` (or `Ctrl+N`) adds an entry (`Name`, `Host`, `tmux session`, optional `tmux path` / `Extra ssh options` / `-D`).
+- Use `localhost` (case-insensitive) or a `127.a.b.c` IPv4 address for local tmux. The session runs as the current user on the machine running the bar, even over X11 forwarding. Any `user@` prefix and SSH options are ignored. SSH aliases still use SSH.
+- `Test` checks `tmux -V` locally for local entries. Set `tmux path` if tmux isn't on your login shell's PATH.
 - Click a gray pill to open a WezTerm console, or a green pill to raise/unminimize the existing window (switching workspace if needed). Spinner = opening or reconnecting.
 - Managed console window captions use the entry's `Name` (e.g. `bd678`), falling back to `host:session` (without the SSH username). After renaming an open entry, reconnect or reopen its console to refresh the caption.
-- Green pill shows `⟳`: restarts `ssh` in the same window. Right-click → `Close` / `Plain SSH` / `Edit…` / `Remove…`.
-- `Plain SSH` opens an unmanaged WezTerm window running `ssh` to the entry's host with its `ssh_options`.
-- `Close` captures and saves the window's X11 geometry immediately, then closes the window while leaving the remote tmux session running.
-- `Remove…` asks whether to also kill the remote tmux session (checked by default).
+- Green pill shows `⟳`: restarts the tmux client or SSH connection in the same window.
+- Right-click → `Plain Shell` opens a local login shell. For remote entries, `Plain SSH` opens an SSH connection with the entry's `ssh_options`. Both open a new unmanaged window.
+- `Close` saves the window's X11 geometry and closes it without ending the tmux session.
+- `Remove…` asks whether to also kill the tmux session (checked by default).
 - Drag the bar by its background to reposition it; its right edge stays pinned as entries are added or toggled. `Ctrl+Q` quits cleanly and saves open window frames.
 
 ## How it works
@@ -32,12 +34,12 @@ tmux-manager (GTK 3 + Wnck) ──spawn──► wezterm start --always-new-proc
       │                                                   │
       │                                             attach.sh <uuid>
       │                                                   │
-      └── reads state files, sends signals,               └── ssh -t host 'tmux new-session -A [-D] -s SESSION'
-          raises/captures/closes via X11 EWMH
+      └── reads state files, sends signals,               ├── ssh -t host 'tmux new-session -A [-D] -s SESSION'
+          raises/captures/closes via X11 EWMH             └── local: tmux new-session -A [-D] -s SESSION
 ```
 
 - Each entry launches with `--always-new-process` using WezTerm's default `org.wezfurlong.wezterm` window class (so managed consoles group under the existing WezTerm dock icon), inheriting `~/.wezterm.lua` while overriding `exit_behavior="Close"`, `window_close_confirmation="NeverPrompt"`, and registering a `format-window-title` handler that reads the entry name from a WezTerm user variable.
-- Liveness is file-based: an entry is open when `state/<uuid>.json` exists and `/proc/<pid>/cmdline` still matches `attach.sh <uuid>`. Managed X11 windows are matched to entries via `_NET_WM_PID` and `/proc/<pid>/cmdline`.
+- Liveness is file-based: an entry is open when `state/<uuid>.json` exists and `/proc/<pid>/cmdline` still matches `attach.sh <uuid>`. The `ssh_pid` field tracks SSH or the local tmux client. Managed X11 windows are matched to entries via `_NET_WM_PID` and `/proc/<pid>/cmdline`.
 - Window frames are captured via `libwnck` on a timer (default 30 s) and on activate/reconnect/close/quit, and restored via `--position` plus EWMH geometry clamped to visible X11 monitor workareas.
 
 ## Files
@@ -63,7 +65,7 @@ Hand edits to `config.json` are picked up within 1 second.
 | `tmux_manager/config_store.py` | atomic `config.json` load/save, env file generation, stat polling |
 | `tmux_manager/state_store.py` | wrapper state files and `/proc/<pid>/cmdline` liveness verification |
 | `tmux_manager/frame_clamp.py` | X11 screen clamping and right-edge bar placement |
-| `tmux_manager/shell.py` | subprocess runner and advisory `probe_ssh` |
+| `tmux_manager/shell.py` | subprocess runner, login shell, local and remote probes |
 | `tmux_manager/x11_windows.py` | `Wnck`/`Gdk` X11 window lookup, raise, geometry get/set, close |
 | `tmux_manager/terminal_controller.py` | WezTerm command builder, clean-env spawn, frame restore |
 | `tmux_manager/app_model.py` | entry orchestration, timers, frame capture, hot reload |

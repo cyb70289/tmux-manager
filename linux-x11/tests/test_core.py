@@ -16,6 +16,7 @@ from tmux_manager.config_store import ConfigStore
 from tmux_manager.frame_clamp import BarAnchor, ScreenRect, clamp_frame, place_bar
 from tmux_manager.log import install_wrapper
 from tmux_manager.paths import Paths
+from tmux_manager.shell import probe_ssh
 from tmux_manager.state_store import StateStore, WrapperState
 from tmux_manager.terminal_controller import build_plain_ssh_command, build_wezterm_command
 from tmux_manager.x11_windows import WindowFrame, entry_id_from_cmdline
@@ -96,6 +97,58 @@ class CoreTests(unittest.TestCase):
             env_text = (Path(tmp) / "env" / "e2.sh").read_text(encoding="utf-8")
             self.assertIn("HOST='cyb@devbox'", env_text)
             self.assertIn("DETACH_OTHER_CLIENTS=1", env_text)
+
+    def test_loopback_entries_skip_ssh(self) -> None:
+        for host in ("localhost", "user@LOCALHOST", "127.0.0.1", "user@127.5.6.7"):
+            entry = Entry(host=host, session="main", ssh_options=["-p", "2222"])
+            self.assertIn("IS_LOCAL=1", ConfigStore.env_contents(entry), host)
+            argv = build_plain_ssh_command("wezterm", entry)
+            self.assertEqual(argv[-1], "-l")
+            self.assertNotIn("/usr/bin/ssh", argv)
+
+        for host in ("localhost.example.com", "127.0.0.256", "127.1", "::1", "devbox"):
+            entry = Entry(host=host, session="main", ssh_options=["-p", "2222"])
+            self.assertIn("IS_LOCAL=0", ConfigStore.env_contents(entry), host)
+            argv = build_plain_ssh_command("wezterm", entry)
+            self.assertEqual(argv[-4:], ["/usr/bin/ssh", "-p", "2222", host])
+
+    def test_local_probe_and_attach_use_configured_tmux(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = Paths(Path(tmp))
+            fake_tmux = Path(tmp) / "custom-tmux"
+            fake_tmux.write_text(
+                '#!/bin/bash\n'
+                'if [[ -v TMUX || -v TMUX_PANE ]]; then exit 1; fi\n'
+                'if [[ $1 == -V ]]; then echo "tmux test"; else echo "args: $*"; fi\n'
+            )
+            fake_tmux.chmod(0o700)
+            entry = Entry(
+                host="user@localhost",
+                session="work",
+                tmux_path=str(fake_tmux),
+                ssh_options=["-p", "2222"],
+                detach_other_clients=True,
+            )
+            ConfigStore(paths).save(Config(entries=[entry]))
+            probe = probe_ssh(entry.host, entry.ssh_options, tmux_path=entry.effective_tmux_path)
+            self.assertEqual(probe.summary, "Local tmux: tmux test")
+            wrapper = Path(__file__).resolve().parent.parent / "resources" / "attach.sh"
+            result = subprocess.run(
+                ["bash", str(wrapper), entry.id],
+                env=dict(
+                    os.environ,
+                    TMUX_MANAGER_DIR=tmp,
+                    TMUX_MANAGER_SSH_BIN="/bin/true",
+                    TMUX="outer",
+                    TMUX_PANE="%1",
+                ),
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=5,
+                check=True,
+            )
+            self.assertIn(b"args: new-session -A -D -s work\n", result.stdout)
+            self.assertFalse(paths.state_path(entry.id).exists())
 
     def test_frame_clamp_and_bar_placement(self) -> None:
         screens = [ScreenRect(0, 0, 1920, 1080)]

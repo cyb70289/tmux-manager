@@ -30,6 +30,19 @@ def bare_host(host: str) -> str:
     return host.rsplit("@", 1)[1]
 
 
+def is_local_host(host: str) -> bool:
+    name = bare_host(host.strip()).lower()
+    if name == "localhost":
+        return True
+    parts = name.split(".")
+    if len(parts) != 4 or parts[0] != "127":
+        return False
+    for part in parts[1:]:
+        if not re.fullmatch(r"[0-9]{1,3}", part) or int(part) > 255:
+            return False
+    return True
+
+
 def window_class_for_entry(entry_id: str) -> str:
     token = _CLASS_SAFE_RE.sub("", entry_id) or "entry"
     return f"tmux-manager-{token}"
@@ -135,6 +148,10 @@ class Entry:
     @property
     def address(self) -> str:
         return f"{self.host}:{self.session}"
+
+    @property
+    def is_local(self) -> bool:
+        return is_local_host(self.host)
 
     @property
     def effective_tmux_path(self) -> str:
@@ -246,7 +263,7 @@ def validate_entry(entry: Entry, all_entries: List[Entry]) -> List[EntryProblem]
     problems: List[EntryProblem] = []
     if not is_valid_host(entry.host):
         problems.append(
-            EntryProblem("host", "SSH host is empty or contains whitespace.")
+            EntryProblem("host", "Host is empty or contains whitespace.")
         )
     if not is_valid_session(entry.session):
         problems.append(
@@ -257,7 +274,7 @@ def validate_entry(entry: Entry, all_entries: List[Entry]) -> List[EntryProblem]
         )
     if entry.tmux_path and any(ch.isspace() for ch in entry.tmux_path):
         problems.append(
-            EntryProblem("tmux_path", "Remote tmux path must not contain whitespace.")
+            EntryProblem("tmux_path", "tmux path must not contain whitespace.")
         )
     for opt in entry.ssh_options:
         if "\n" in opt or "\r" in opt:

@@ -160,7 +160,7 @@ class EntryPill(Gtk.EventBox):
         self._reconnect_btn.set_can_focus(False)
         self._reconnect_btn.get_style_context().add_class("tm-reconnect-btn")
         self._reconnect_btn.set_tooltip_text(
-            "Force reconnect (ssh is restarted, the window stays)"
+            "Reconnect in the same window"
         )
         self._reconnect_btn.set_no_show_all(True)
         self._reconnect_btn.connect("clicked", self._on_reconnect_clicked)
@@ -246,7 +246,9 @@ class EntryPill(Gtk.EventBox):
 
         menu.append(Gtk.SeparatorMenuItem())
 
-        plain_item = Gtk.MenuItem.new_with_label("Plain SSH")
+        plain_item = Gtk.MenuItem.new_with_label(
+            "Plain Shell" if self.entry.is_local else "Plain SSH"
+        )
         plain_item.connect("activate", lambda *_: self._on_plain_ssh(self.entry))
         menu.append(plain_item)
 
@@ -411,7 +413,7 @@ class BarWindow(Gtk.Window):
         dialog.format_secondary_text(secondary)
 
         kill_check = Gtk.CheckButton.new_with_label(
-            f"Also kill the remote tmux session ({entry.session})"
+            f"Also kill the {'local' if entry.is_local else 'remote'} tmux session ({entry.session})"
         )
         kill_check.set_active(True)
         area = dialog.get_message_area()

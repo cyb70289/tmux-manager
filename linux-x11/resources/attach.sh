@@ -2,7 +2,7 @@
 # TmuxManager console wrapper for Linux X11 + WezTerm.
 # Usage: attach.sh <entry-uuid>
 #
-# Owns one WezTerm window for one configured entry: runs ssh + tmux, writes a
+# Owns one WezTerm window for one configured entry: runs local or remote tmux, writes a
 # state file so the app knows the window is alive, and reconnects on SIGUSR1.
 
 set -u
@@ -27,7 +27,7 @@ LOG_FILE="$SUPPORT/log.txt"
 
 RESET_SEQ=$'\033[0m\033[?1l\033>\033[?1000l\033[?1002l\033[?1003l\033[?1004l\033[?1006l\033[?1015l\033[?2004l\033[?1049l\033[?25h'
 
-SSH_PID=""
+CLIENT_PID=""
 RECONNECT_REQUESTED=0
 STARTED_AT=$(date +%s)
 
@@ -58,14 +58,14 @@ json_string_or_null() {
 }
 
 write_state() {
-    local ssh_part tmp
-    if [ -n "$SSH_PID" ]; then ssh_part="$SSH_PID"; else ssh_part=""; fi
+    # Keep the existing ssh_pid field for either ssh or the local tmux client.
+    local tmp
     mkdir -p "$SUPPORT/state" 2>/dev/null || true
     tmp="$SUPPORT/state/.$ENTRY_ID.$$.tmp"
     printf '{"entry_id":%s,"wrapper_pid":%s,"ssh_pid":%s,"window_class":%s,"wezterm_pane_id":%s,"tty":%s,"started_at":%s}\n' \
         "$(json_string_or_null "$ENTRY_ID")" \
         "$$" \
-        "$( [ -n "$ssh_part" ] && printf '%s' "$ssh_part" || printf 'null' )" \
+        "${CLIENT_PID:-null}" \
         "$(json_string_or_null "${WINDOW_CLASS:-}")" \
         "$(json_string_or_null "${WEZTERM_PANE_ID:-}")" \
         "$(json_string_or_null "${TTY_NAME:-}")" \
@@ -85,34 +85,34 @@ reset_terminal() {
     printf '%s' "$RESET_SEQ"
 }
 
-kill_ssh() {
-    if [ -n "$SSH_PID" ]; then
-        kill -9 "$SSH_PID" 2>/dev/null || true
-        SSH_PID=""
+kill_client() {
+    if [ -n "$CLIENT_PID" ]; then
+        kill -9 "$CLIENT_PID" 2>/dev/null || true
+        CLIENT_PID=""
     fi
 }
 
 on_usr1() {
     RECONNECT_REQUESTED=1
-    kill_ssh
+    kill_client
 }
 
 on_hup() {
     log "terminal hung up"
-    kill_ssh
+    kill_client
     remove_state
     exit 0
 }
 
 on_term() {
     log "terminated"
-    kill_ssh
+    kill_client
     remove_state
     exit 0
 }
 
 on_exit() {
-    kill_ssh
+    kill_client
     remove_state
 }
 
@@ -125,7 +125,8 @@ has_tty() {
     (: </dev/tty >/dev/tty) 2>/dev/null
 }
 
-TTY_NAME=$(tty 2>/dev/null | sed 's|^/dev/||' || true)
+TTY_DEV=$(tty 2>/dev/null || true)
+TTY_NAME=${TTY_DEV#/dev/}
 WINDOW_CLASS="${TMUX_MANAGER_WINDOW_CLASS:-}"
 WEZTERM_PANE_ID="${WEZTERM_PANE:-}"
 SSH_BIN="${TMUX_MANAGER_SSH_BIN:-/usr/bin/ssh}"
@@ -133,6 +134,7 @@ SSH_BIN="${TMUX_MANAGER_SSH_BIN:-/usr/bin/ssh}"
 log "wrapper start pid=$$ ppid=$PPID tty=${TTY_NAME:-none} pane=${WEZTERM_PANE_ID:-none}"
 
 while :; do
+    RECONNECT_REQUESTED=0
     if [ ! -r "$ENV_FILE" ]; then
         say "This entry is no longer configured. Closing."
         exit 0
@@ -149,41 +151,59 @@ while :; do
     fi
 
     # The managed window formatter reads this user variable instead of the
-    # remote program's OSC title. Base64 keeps names safe inside the escape.
+    # program's OSC title. Base64 keeps names safe inside the escape.
     printf '\033]1337;SetUserVar=tmux_manager_title=%s\007' \
         "$(printf '%s' "$DISPLAY_NAME" | base64 -w 0)"
 
-    SSH_OPTS=( -o ServerAliveInterval=30 -o ServerAliveCountMax=20 -o ConnectTimeout=10 )
-    if [ "${#EXTRA_SSH_OPTS[@]}" -gt 0 ]; then
-        SSH_OPTS+=( "${EXTRA_SSH_OPTS[@]}" )
-    fi
-
-    REMOTE_CMD="$(printf '%q' "$TMUX_PATH") new-session -A"
+    TMUX_ARGS=( new-session -A )
     if [ "${DETACH_OTHER_CLIENTS:-0}" = "1" ]; then
-        REMOTE_CMD="$REMOTE_CMD -D"
+        TMUX_ARGS+=( -D )
     fi
-    REMOTE_CMD="$REMOTE_CMD -s $(printf '%q' "$SESSION")"
+    TMUX_ARGS+=( -s "$SESSION" )
 
-    log "connect host=$HOST session=$SESSION cmd=$REMOTE_CMD"
-    printf 'connecting to %s (tmux session %s)\n' "$HOST" "$SESSION"
-
-    if has_tty; then
-        "$SSH_BIN" -t "${SSH_OPTS[@]}" "$HOST" "$REMOTE_CMD" </dev/tty >/dev/tty 2>&1 &
+    if [ "${IS_LOCAL:-0}" = "1" ]; then
+        CLIENT=tmux
+        # tmux 3.7 accepts dots in new names, but -A can parse them as pane
+        # separators on reattach. Use an explicit session target in that case.
+        if [[ "$SESSION" == *.* ]] && "${LOCAL_TMUX[@]}" has-session -t "=$SESSION:" 2>/dev/null; then
+            TMUX_ARGS=( attach-session )
+            if [ "${DETACH_OTHER_CLIENTS:-0}" = "1" ]; then
+                TMUX_ARGS+=( -d )
+            fi
+            TMUX_ARGS+=( -t "=$SESSION:" )
+        fi
+        log "connect local session=$SESSION tmux=$TMUX_PATH"
+        printf 'opening local tmux session %s\n' "$SESSION"
+        # tmux needs the real terminal open read-write, not /dev/tty.
+        if [ -t 0 ]; then
+            "${LOCAL_TMUX[@]}" "${TMUX_ARGS[@]}" <>"$TTY_DEV" >&0 2>&0 &
+        else
+            "${LOCAL_TMUX[@]}" "${TMUX_ARGS[@]}" &
+        fi
     else
-        "$SSH_BIN" -t "${SSH_OPTS[@]}" "$HOST" "$REMOTE_CMD" &
+        CLIENT=ssh
+        SSH_OPTS=( -o ServerAliveInterval=30 -o ServerAliveCountMax=20 -o ConnectTimeout=10 )
+        SSH_OPTS+=( "${EXTRA_SSH_OPTS[@]}" )
+        printf -v REMOTE_CMD '%q ' "$TMUX_PATH" "${TMUX_ARGS[@]}"
+        REMOTE_CMD=${REMOTE_CMD% }
+        log "connect host=$HOST session=$SESSION cmd=$REMOTE_CMD"
+        printf 'connecting to %s (tmux session %s)\n' "$HOST" "$SESSION"
+        if has_tty; then
+            "$SSH_BIN" -t "${SSH_OPTS[@]}" "$HOST" "$REMOTE_CMD" </dev/tty >/dev/tty 2>&1 &
+        else
+            "$SSH_BIN" -t "${SSH_OPTS[@]}" "$HOST" "$REMOTE_CMD" &
+        fi
     fi
-    SSH_PID=$!
+    CLIENT_PID=$!
     write_state
 
-    RECONNECT_REQUESTED=0
-    wait "$SSH_PID"
+    wait "$CLIENT_PID"
     RC=$?
-    SSH_PID=""
+    CLIENT_PID=""
     write_state
     reset_terminal
 
     if [ "$RECONNECT_REQUESTED" = "1" ]; then
-        RECONNECT_REQUESTED=0
         log "reconnect requested by app"
         printf 'reconnecting...\n'
         continue
@@ -191,18 +211,21 @@ while :; do
 
     case "$RC" in
         0)
-            log "ssh exited 0 (detached or session ended)"
+            log "$CLIENT exited 0 (detached or session ended)"
             exit 0
             ;;
         137|143)
-            log "ssh exited $RC (killed) - reconnecting"
+            log "$CLIENT exited $RC (killed) - reconnecting"
             printf 'reconnecting...\n'
             continue
             ;;
         *)
-            log "ssh exited $RC"
-            printf '\n'
-            printf 'ssh exited with status %s.\n' "$RC"
+            log "$CLIENT exited $RC"
+            if [ "$CLIENT" = tmux ] && [ "$RC" = 127 ]; then
+                printf '\nLocal tmux not found (%s). Install tmux or set the tmux path.\n' "$TMUX_PATH"
+            else
+                printf '\n%s exited with status %s.\n' "$CLIENT" "$RC"
+            fi
             printf '[Enter] retry   [Ctrl-C] close window\n'
             while [ "${RECONNECT_REQUESTED}" = "0" ]; do
                 if has_tty; then

@@ -19,7 +19,7 @@ from .config_store import ConfigStore
 from .frame_clamp import clamp_frame
 from .log import LOG, install_wrapper
 from .paths import Paths
-from .shell import run_command
+from .shell import local_tmux_argv, run_command
 from .state_store import StateStore, WrapperState, process_ppid
 from .terminal_controller import TerminalController
 
@@ -313,7 +313,7 @@ class AppModel:
         if attempts <= 0:
             self._finish_reconnect(entry.id)
             LOG.write(
-                f"reconnect wait ended without a new ssh pid for {entry.address}"
+                f"reconnect wait ended without a new client pid for {entry.address}"
             )
             return
         self._sched.call_later(
@@ -372,7 +372,7 @@ class AppModel:
         self.save()
         self._notify()
         if kill_remote_session:
-            self._kill_remote(entry)
+            self._kill_session(entry)
 
     def close_console(self, entry: Entry) -> None:
         state = self.states.get(entry.id)
@@ -394,28 +394,33 @@ class AppModel:
         LOG.write(f"closed console for {entry.address}")
         self._notify()
 
-    def _kill_remote(self, entry: Entry) -> None:
+    def _kill_session(self, entry: Entry) -> None:
         def _worker() -> None:
-            remote_cmd = (
-                f"{shell_quote(entry.effective_tmux_path)} "
-                f"kill-session -t {shell_quote(entry.session)}"
-            )
-            argv = [
-                "/usr/bin/ssh",
-                "-o",
-                "BatchMode=yes",
-                "-o",
-                "ConnectTimeout=10",
-                *entry.ssh_options,
-                entry.host,
-                remote_cmd,
-            ]
+            if entry.is_local:
+                # '=' prevents prefix matches; ':' keeps dots in the session name.
+                argv = local_tmux_argv(entry.effective_tmux_path)
+                argv.extend(["kill-session", "-t", f"={entry.session}:"])
+            else:
+                remote_cmd = (
+                    f"{shell_quote(entry.effective_tmux_path)} "
+                    f"kill-session -t {shell_quote(entry.session)}"
+                )
+                argv = [
+                    "/usr/bin/ssh",
+                    "-o",
+                    "BatchMode=yes",
+                    "-o",
+                    "ConnectTimeout=10",
+                    *entry.ssh_options,
+                    entry.host,
+                    remote_cmd,
+                ]
             result = run_command(argv, timeout=30.0)
             if result.status == 0:
-                LOG.write(f"killed remote session {entry.address}")
+                LOG.write(f"killed tmux session {entry.address}")
             else:
-                text = result.combined or f"ssh exited {result.status}"
-                LOG.write(f"could not kill remote session {entry.address}: {text}")
+                text = result.combined or f"command exited {result.status}"
+                LOG.write(f"could not kill tmux session {entry.address}: {text}")
 
         threading.Thread(target=_worker, daemon=True).start()
 

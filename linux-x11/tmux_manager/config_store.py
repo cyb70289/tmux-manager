@@ -8,6 +8,7 @@ from typing import List, Optional, Tuple
 
 from .config import Config, Entry, shell_quote, validate_entry, validation_message
 from .paths import Paths
+from .shell import local_tmux_argv
 
 
 @dataclass
@@ -84,7 +85,11 @@ class ConfigStore:
             f"TMUX_PATH={shell_quote(entry.effective_tmux_path)}",
             f"EXTRA_SSH_OPTS=( {options} )",
             f"DETACH_OTHER_CLIENTS={1 if entry.detach_other_clients else 0}",
+            f"IS_LOCAL={int(entry.is_local)}",
         ]
+        if entry.is_local:
+            argv = local_tmux_argv(entry.effective_tmux_path)
+            lines.append("LOCAL_TMUX=( " + " ".join(map(shell_quote, argv)) + " )")
         return "\n".join(lines) + "\n"
 
     def cleanup_orphans(self, config: Config) -> None:

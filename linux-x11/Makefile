@@ -21,7 +21,7 @@ install:
 		'Type=Application' \
 		'Name=TmuxManager' \
 		'Keywords=tmux;manager;ssh;terminal;' \
-		'Comment=Floating X11 bar for remote tmux sessions in WezTerm' \
+		'Comment=Floating X11 bar for local and remote tmux sessions in WezTerm' \
 		"Exec=$(BINDIR)/tmux-manager" \
 		'Terminal=false' \
 		'Icon=tmux-manager' \

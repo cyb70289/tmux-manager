@@ -60,7 +60,7 @@ class EntryEditor:
         grid = Gtk.Grid(row_spacing=8, column_spacing=12)
         rows = [
             ("Name", self.name_entry),
-            ("SSH host", self.host_entry),
+            ("Host", self.host_entry),
             ("tmux session", self.session_entry),
             ("tmux path", self.tmux_path_entry),
             ("Extra ssh options", opts_scroll),
@@ -79,7 +79,7 @@ class EntryEditor:
 
         hint_text = (
             "Leave Name empty to show host:session. "
-            "Host may be an ~/.ssh/config alias or user@host."
+            "Use an SSH alias, user@host, or localhost / 127.x.x.x for local tmux without SSH."
         )
         if entry is not None and model.is_active(entry):
             hint_text += (
@@ -228,13 +228,15 @@ class EntryEditor:
     def _on_test(self, *_) -> None:
         entry = self._draft()
         if not is_valid_host(entry.host):
-            self._set_status("Enter an SSH host first.", "#e5534b")
+            self._set_status("Enter a host first.", "#e5534b")
             return
         self.test_btn.set_sensitive(False)
         self._set_status(f"Testing {entry.host}…", None)
 
         def _worker() -> None:
-            result = probe_ssh(entry.host, entry.ssh_options)
+            result = probe_ssh(
+                entry.host, entry.ssh_options, tmux_path=entry.effective_tmux_path
+            )
 
             def _apply() -> bool:
                 if not self.window.get_visible():

@@ -15,7 +15,7 @@ from .paths import Paths
 def _parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="tmux-manager",
-        description="Floating X11 bar for remote tmux sessions in WezTerm.",
+        description="Floating X11 bar for local and remote tmux sessions in WezTerm.",
     )
     parser.add_argument(
         "--debug",

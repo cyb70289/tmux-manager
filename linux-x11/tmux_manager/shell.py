@@ -1,10 +1,34 @@
 from __future__ import annotations
 
+import os
 import subprocess
 from dataclasses import dataclass
 from typing import List, Optional, Sequence
 
-from .config import is_valid_host
+from .config import is_local_host, is_valid_host
+
+
+def login_shell() -> str:
+    shell = os.environ.get("SHELL", "")
+    if (
+        os.path.isabs(shell)
+        and os.path.basename(shell) in {"bash", "zsh", "sh", "ksh", "dash"}
+        and os.access(shell, os.X_OK)
+    ):
+        return shell
+    return "/bin/bash"
+
+
+def local_tmux_argv(tmux_path: str) -> List[str]:
+    # Use the login PATH for GUI launches. Keep the executable and all its
+    # arguments positional, and exec so the wrapper tracks the tmux client.
+    return [
+        login_shell(),
+        "-lc",
+        'exec /usr/bin/env -u TMUX -u TMUX_PANE -- "$@"',
+        "tmux-manager",
+        tmux_path,
+    ]
 
 
 @dataclass(frozen=True)
@@ -56,12 +80,17 @@ def run_command(
 class ProbeResult:
     kind: str  # "ok" | "tmux_missing" | "unverified" | "failed"
     detail: str = ""
+    is_local: bool = False
 
     @property
     def summary(self) -> str:
         if self.kind == "ok":
+            if self.is_local:
+                return f"Local tmux: {self.detail}"
             return f"Connected. Remote tmux: {self.detail}"
         if self.kind == "tmux_missing":
+            if self.is_local:
+                return "tmux was not found on this computer."
             return "Connected, but tmux was not found on the remote host."
         if self.kind == "unverified":
             return f"Could not verify automatically ({self.detail}). You can still save."
@@ -72,10 +101,23 @@ def probe_ssh(
     host: str,
     ssh_options: Sequence[str] = (),
     timeout: float = 25.0,
+    tmux_path: str = "tmux",
 ) -> ProbeResult:
-    """Advisory ssh + tmux check; never raises, never blocks saving."""
+    """Advisory local or remote tmux check; never blocks saving."""
     if not is_valid_host(host):
         return ProbeResult("failed", "invalid host")
+    if is_local_host(host):
+        result = run_command([*local_tmux_argv(tmux_path), "-V"], timeout=timeout)
+        if result.timed_out:
+            return ProbeResult("failed", f"timed out after {int(timeout)}s")
+        if result.status == 127:
+            return ProbeResult("tmux_missing", is_local=True)
+        if result.status == 0:
+            version = result.stdout.strip().splitlines()
+            return ProbeResult("ok", version[-1] if version else "tmux", is_local=True)
+        return ProbeResult(
+            "failed", result.combined or f"tmux exited with status {result.status}"
+        )
     argv: List[str] = [
         "/usr/bin/ssh",
         "-o",
