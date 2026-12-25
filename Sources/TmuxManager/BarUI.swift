@@ -1,10 +1,10 @@
 import AppKit
 import TmuxManagerCore
 
-/// One capsule in the bar: gray when the console is closed, green when it is open.
+/// One session in the bar: gray when the console is closed, green when it is open.
 final class EntryButton: NSControl {
-    private static let labelFont = NSFont.systemFont(ofSize: 13, weight: .bold)
-    /// Capsule labels are hard-capped: longer names are cut, never ellipsized.
+    private static let labelFont = NSFont.systemFont(ofSize: 12, weight: .bold)
+    /// Longer names are cut, never ellipsized.
     private static let labelCharLimit = 10
     private(set) var entry: Entry
     var isActive: Bool = false { didSet { applyState() } }
@@ -25,22 +25,25 @@ final class EntryButton: NSControl {
     private var tracking: NSTrackingArea?
     private var hoverTimer: Timer?
 
-    private let height: CGFloat = 26
+    static let height: CGFloat = 24
+    private let horizontalPadding: CGFloat = 4
+    private let iconSize: CGFloat = 12
+    private let iconGap: CGFloat = 3
 
     private var titleHeight: CGFloat {
         let font = title.font ?? Self.labelFont
         return ceil(font.ascender - font.descender + font.leading)
     }
-    private let horizontalPadding: CGFloat = 11
 
     init(entry: Entry) {
         self.entry = entry
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.cornerRadius = height / 2
+        layer?.cornerRadius = 4
         layer?.borderWidth = 1
 
         title.font = Self.labelFont
+        title.alignment = .center
         title.lineBreakMode = .byClipping
         title.textColor = NSColor.labelColor
         title.isEditable = false
@@ -49,7 +52,7 @@ final class EntryButton: NSControl {
         addSubview(title)
 
         spinner.style = .spinning
-        spinner.controlSize = .small
+        spinner.controlSize = .mini
         spinner.isDisplayedWhenStopped = false
         addSubview(spinner)
 
@@ -82,7 +85,6 @@ final class EntryButton: NSControl {
 
     /// Measured directly instead of via the label's intrinsic size, which is stale
     /// before the first layout pass.
-    /// The name as shown on the capsule: at most `labelCharLimit` characters.
     private var labelText: String {
         String(entry.displayName.prefix(Self.labelCharLimit))
     }
@@ -95,31 +97,29 @@ final class EntryButton: NSControl {
     private var showsReconnectSpinner: Bool { isActive && isReconnecting }
     private var showsOpeningSpinner: Bool { isBusy && !showsReconnectSpinner }
 
+    private var iconStride: CGFloat { iconSize + iconGap }
+    private var trailingWidth: CGFloat {
+        (isActive ? iconStride : 0) + (showsOpeningSpinner ? iconStride : 0)
+    }
+
     override var intrinsicContentSize: NSSize {
-        var width = horizontalPadding * 2 + measuredTextWidth + 8
-        if isActive { width += 22 }
-        if showsOpeningSpinner { width += 18 }
-        return NSSize(width: width, height: height)
+        NSSize(width: horizontalPadding * 2 + measuredTextWidth + trailingWidth, height: Self.height)
     }
 
     override func layout() {
         super.layout()
-        let centerY = bounds.midY
-        let x = horizontalPadding
-        let trailing = (isActive ? 22.0 : 0) + (showsOpeningSpinner ? 18.0 : 0)
-        title.frame = NSRect(x: x, y: round(centerY - titleHeight / 2),
-                             width: max(10, bounds.width - x - trailing - horizontalPadding),
-                             height: titleHeight)
-        var right = bounds.width - horizontalPadding
+        // Let the label's own text insets occupy the button padding.
+        title.frame = NSRect(x: 0, y: round(bounds.midY - titleHeight / 2),
+                             width: bounds.width - trailingWidth, height: titleHeight)
+        let iconX = bounds.width - horizontalPadding - iconSize
         if isActive {
-            reconnectButton.frame = NSRect(x: right - 16, y: centerY - 8, width: 16, height: 16)
-            if showsReconnectSpinner {
-                spinner.frame = NSRect(x: right - 15, y: centerY - 7, width: 14, height: 14)
-            }
-            right -= 22
+            // Keep the click target taller and wider than the symbol.
+            reconnectButton.frame = NSRect(x: iconX - iconGap, y: 0,
+                                           width: iconSize + 2 * iconGap, height: bounds.height)
         }
-        if showsOpeningSpinner {
-            spinner.frame = NSRect(x: right - 14, y: centerY - 7, width: 14, height: 14)
+        if isBusy {
+            let x = isActive && showsOpeningSpinner ? iconX - iconStride : iconX
+            spinner.frame = NSRect(x: x, y: bounds.midY - iconSize / 2, width: iconSize, height: iconSize)
         }
     }
 
@@ -244,7 +244,7 @@ final class EntryButton: NSControl {
     }
 }
 
-/// Fixed-size icon; hover feedback belongs to the capsule.
+/// Fixed-size icon; hover feedback belongs to the session button.
 private final class ReconnectButton: NSButton {
 
     init() {
@@ -257,7 +257,7 @@ private final class ReconnectButton: NSButton {
         contentTintColor = .labelColor
         image = NSImage(systemSymbolName: "arrow.triangle.2.circlepath",
                         accessibilityDescription: "Reconnect")?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 13, weight: .regular))
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 9.5, weight: .regular))
     }
 
     required init?(coder: NSCoder) { fatalError("not supported") }
@@ -269,12 +269,14 @@ final class BarView: NSVisualEffectView {
     private let stack = NSStackView()
     private let errorLabel = NSTextField(labelWithString: "")
     private let addButton = PlusButton()
+    private let dragHandle = BarDragHandle()
     private var entryButtons: [String: EntryButton] = [:]
     private weak var model: AppModel?
 
     var onAddRequested: (() -> Void)?
 
-    private let barHeight: CGFloat = 44
+    private let verticalPadding: CGFloat = 3
+    private var barHeight: CGFloat { EntryButton.height + 2 * verticalPadding }
 
     init(model: AppModel) {
         self.model = model
@@ -283,10 +285,10 @@ final class BarView: NSVisualEffectView {
         blendingMode = .behindWindow
         state = .active
         wantsLayer = true
-        layer?.cornerRadius = 12
+        layer?.cornerRadius = 6
         layer?.masksToBounds = true
 
-        errorLabel.font = .systemFont(ofSize: 11, weight: .medium)
+        errorLabel.font = .systemFont(ofSize: 10, weight: .medium)
         errorLabel.textColor = .systemRed
         errorLabel.lineBreakMode = .byTruncatingTail
         errorLabel.maximumNumberOfLines = 1
@@ -294,19 +296,23 @@ final class BarView: NSVisualEffectView {
         errorLabel.toolTip = "Click to dismiss"
         errorLabel.addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(dismissError)))
 
-        addButton.image = NSImage(systemSymbolName: "plus", accessibilityDescription: "Add entry")
+        addButton.image = NSImage(systemSymbolName: "plus", accessibilityDescription: "Add entry")?
+            .withSymbolConfiguration(.init(pointSize: 10, weight: .medium))
         addButton.isBordered = false
         addButton.bezelStyle = .inline
         addButton.imagePosition = .imageOnly
         addButton.contentTintColor = NSColor.labelColor
         addButton.toolTip = "Add host:session"
+        addButton.addTrackingArea(NSTrackingArea(rect: .zero,
+                                                 options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                                                 owner: addButton, userInfo: nil))
         addButton.target = self
         addButton.action = #selector(addClicked)
 
         stack.orientation = .horizontal
         stack.alignment = .centerY
-        stack.spacing = 8
-        stack.edgeInsets = NSEdgeInsets(top: 9, left: 12, bottom: 9, right: 12)
+        stack.spacing = 3
+        stack.edgeInsets = NSEdgeInsets(top: verticalPadding, left: 4, bottom: verticalPadding, right: 1)
 
         scrollView.drawsBackground = false
         scrollView.hasHorizontalScroller = false
@@ -315,6 +321,10 @@ final class BarView: NSVisualEffectView {
         scrollView.horizontalScrollElasticity = .automatic
         scrollView.documentView = stack
         addSubview(scrollView)
+
+        // Keep the handle reachable even when the sessions scroll.
+        dragHandle.toolTip = "Drag to move the bar"
+        addSubview(dragHandle)
 
         reload()
     }
@@ -374,19 +384,21 @@ final class BarView: NSVisualEffectView {
 
     /// Height and width for the window: the content width, capped by `maxWidth`.
     func fittingBarSize(maxWidth: CGFloat) -> NSSize {
-        NSSize(width: min(contentWidth, maxWidth), height: barHeight)
+        NSSize(width: min(contentWidth + BarDragHandle.width, maxWidth), height: barHeight)
     }
 
     private var contentWidth: CGFloat {
         let insets = stack.edgeInsets
         let widths = stack.arrangedSubviews.map { ceil($0.intrinsicContentSize.width) }
         let gaps = CGFloat(max(0, widths.count - 1)) * stack.spacing
-        return max(120, widths.reduce(0, +) + gaps + insets.left + insets.right)
+        return widths.reduce(0, +) + gaps + insets.left + insets.right
     }
 
     override func layout() {
         super.layout()
-        scrollView.frame = bounds
+        let (handle, row) = bounds.divided(atDistance: BarDragHandle.width, from: .maxXEdge)
+        dragHandle.frame = handle
+        scrollView.frame = row
         let width = max(contentWidth, scrollView.contentSize.width)
         stack.frame = NSRect(x: 0, y: 0, width: width, height: bounds.height)
     }
@@ -422,9 +434,58 @@ final class BarView: NSVisualEffectView {
     }
 }
 
-/// Square-ish hit target for the "+" control.
+/// The entire strip accepts drags, not just the visible line.
+private final class BarDragHandle: NSView {
+    static let width: CGFloat = 10
+    private var hovered = false { didSet { needsDisplay = true } }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        addTrackingArea(NSTrackingArea(rect: .zero,
+                                       options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                                       owner: self, userInfo: nil))
+    }
+
+    required init?(coder: NSCoder) { fatalError("not supported") }
+
+    override func mouseEntered(with event: NSEvent) { hovered = true }
+    override func mouseExited(with event: NSEvent) { hovered = false }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let line = bounds.insetBy(dx: hovered ? 3 : 4, dy: hovered ? 6 : 8)
+        (hovered ? NSColor.labelColor : .secondaryLabelColor).setFill()
+        let radius = line.width / 2
+        NSBezierPath(roundedRect: line, xRadius: radius, yRadius: radius).fill()
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .openHand)
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        window?.performDrag(with: event)
+    }
+}
+
+/// Keep AppKit's inline bezel insets from enlarging the borderless button.
 final class PlusButton: NSButton {
-    override var intrinsicContentSize: NSSize { NSSize(width: 24, height: 24) }
+    private var hovered = false { didSet { needsDisplay = true } }
+
+    override func mouseEntered(with event: NSEvent) { hovered = true }
+    override func mouseExited(with event: NSEvent) { hovered = false }
+
+    override func draw(_ dirtyRect: NSRect) {
+        if hovered {
+            NSColor.labelColor.withAlphaComponent(0.16).setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: 4, yRadius: 4).fill()
+        }
+        super.draw(dirtyRect)
+    }
+
+    override var alignmentRectInsets: NSEdgeInsets { .init() }
+    override var intrinsicContentSize: NSSize { NSSize(width: 18, height: 18) }
 }
 
 final class BarWindow: NSWindow {
