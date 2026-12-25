@@ -174,6 +174,8 @@ final class EntryButton: NSControl {
     }
 
     private func refreshHoverState() {
+        // The session stays under tracking even while the spinner hides the icon.
+        reconnectButton.rearmIfOutside()
         let isHovered = window.map {
             $0.isVisible && !isHiddenOrHasHiddenAncestor
                 && visibleRect.contains(convert($0.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil))
@@ -235,6 +237,7 @@ final class EntryButton: NSControl {
 
     @objc private func reconnectClicked() {
         guard !isBusy else { return }
+        reconnectButton.stopHoverSpin()
         NSApp.activate(ignoringOtherApps: true)
         onReconnect?(entry)
     }
@@ -244,23 +247,75 @@ final class EntryButton: NSControl {
     }
 }
 
-/// Fixed-size icon; hover feedback belongs to the session button.
-private final class ReconnectButton: NSButton {
-
-    init() {
-        super.init(frame: .zero)
+private class HoverIconButton: NSButton {
+    override init(frame: NSRect) {
+        super.init(frame: frame)
         isBordered = false
         bezelStyle = .inline
         imagePosition = .imageOnly
-        imageScaling = .scaleNone
-        alignment = .center
         contentTintColor = .labelColor
-        image = NSImage(systemSymbolName: "arrow.triangle.2.circlepath",
-                        accessibilityDescription: "Reconnect")?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 9.5, weight: .regular))
+        addTrackingArea(NSTrackingArea(rect: .zero,
+                                       options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                                       owner: self, userInfo: nil))
     }
 
     required init?(coder: NSCoder) { fatalError("not supported") }
+}
+
+private final class ReconnectButton: HoverIconButton {
+    private let icon = NSImageView()
+    private var hoverConsumed = false
+
+    init() {
+        super.init(frame: .zero)
+        icon.image = NSImage(systemSymbolName: "arrow.triangle.2.circlepath",
+                             accessibilityDescription: "Reconnect")
+        icon.symbolConfiguration = .init(pointSize: 9.5, weight: .regular)
+        icon.contentTintColor = .labelColor
+        icon.imageScaling = .scaleNone
+        addSubview(icon)
+        setAccessibilityLabel("Reconnect")
+    }
+
+    required init?(coder: NSCoder) { fatalError("not supported") }
+
+    override func layout() {
+        super.layout()
+        icon.frame = bounds
+    }
+
+    // The symbol is decorative; the button owns the entire click target.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        super.hitTest(point) == nil ? nil : self
+    }
+
+    override var isEnabled: Bool {
+        didSet { icon.isEnabled = isEnabled }
+    }
+
+    func stopHoverSpin() {
+        hoverConsumed = true
+        if #available(macOS 15, *) { icon.removeAllSymbolEffects(animated: false) }
+    }
+
+    // Hiding or reattaching the button can generate tracking events without
+    // pointer movement. Only a real exit from its frame permits another spin.
+    func rearmIfOutside() {
+        guard hoverConsumed, let window else { return }
+        if !bounds.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil)) {
+            hoverConsumed = false
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) { rearmIfOutside() }
+
+    override func mouseEntered(with event: NSEvent) {
+        guard isEnabled, !hoverConsumed else { return }
+        hoverConsumed = true
+        if #available(macOS 15, *), !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            icon.addSymbolEffect(.rotate.clockwise.wholeSymbol, options: .repeat(.periodic(1)).speed(1.5))
+        }
+    }
 }
 
 /// The floating bar itself.
@@ -298,14 +353,7 @@ final class BarView: NSVisualEffectView {
 
         addButton.image = NSImage(systemSymbolName: "plus", accessibilityDescription: "Add entry")?
             .withSymbolConfiguration(.init(pointSize: 10, weight: .medium))
-        addButton.isBordered = false
-        addButton.bezelStyle = .inline
-        addButton.imagePosition = .imageOnly
-        addButton.contentTintColor = NSColor.labelColor
         addButton.toolTip = "Add host:session"
-        addButton.addTrackingArea(NSTrackingArea(rect: .zero,
-                                                 options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-                                                 owner: addButton, userInfo: nil))
         addButton.target = self
         addButton.action = #selector(addClicked)
 
@@ -470,7 +518,7 @@ private final class BarDragHandle: NSView {
 }
 
 /// Keep AppKit's inline bezel insets from enlarging the borderless button.
-final class PlusButton: NSButton {
+private final class PlusButton: HoverIconButton {
     private var hovered = false { didSet { needsDisplay = true } }
 
     override func mouseEntered(with event: NSEvent) { hovered = true }
