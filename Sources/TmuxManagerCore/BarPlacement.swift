@@ -1,8 +1,8 @@
 import Foundation
 
 /// The bar's pinned corner: right and top edge, in Cocoa screen coordinates.
-/// Content changes keep this corner fixed, so the bar grows and shrinks leftwards.
-public struct BarAnchor: Equatable {
+/// Rows grow left and columns grow down from this corner.
+public struct BarAnchor: Codable, Equatable {
     public var right: Double
     public var top: Double
 
@@ -20,15 +20,13 @@ public struct BarAnchor: Equatable {
 public enum BarPlacement {
     /// Frame for a bar of `width` x `height` pinned at `anchor`.
     ///
-    /// The right edge never moves because of a width change: a growing bar extends
-    /// to the left. If that would push the left edge off `visible`, the bar is
-    /// placed at `visible.x` instead, so it stays fully on screen.
+    /// Slide only as far as needed to fit, without changing the saved anchor.
     public static func frame(width: Double,
                              height: Double,
                              anchor: BarAnchor,
                              visible: ScreenRect) -> ScreenRect {
-        var x = anchor.right - width
-        if x < visible.x { x = visible.x }
-        return ScreenRect(x: x, y: anchor.top - height, w: width, h: height)
+        let x = max(visible.x, min(anchor.right, visible.x + visible.w) - width)
+        let y = max(visible.y, min(anchor.top, visible.y + visible.h) - height)
+        return ScreenRect(x: x, y: y, w: width, h: height)
     }
 }

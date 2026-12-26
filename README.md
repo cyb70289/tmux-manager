@@ -28,7 +28,9 @@ The first AppleScript call triggers macOS Automation permission for iTerm2. Ad-h
 - `Plain SSH` (right-click) opens a plain `ssh` window to the entry's host. It honors the entry's ssh options and always opens a new window.
 - `Close` (right-click, only while the console is open) reads the window's current position/size, saves it immediately, then closes the window. The tmux session survives. This is the frame-accurate way to close: unlike the traffic-light `×`, nothing is lost even if the window was moved/resized seconds ago.
 - Removing asks whether to also kill the tmux session (checked by default)
-- Buttons are ordered by name; the bar is draggable and remembers its position. Its right edge is pinned: adding, editing or opening an entry grows the bar to the left, and it only slides right again when it would no longer fit on screen. Per-entry window frames are captured while a console is open and restored on the next open, clamped to the visible screens.
+- Choose **TmuxManager → Vertical Bar** to switch between a row (default) and a column. The setting is saved as `ui.bar_layout` (`"row"` or `"column"`). In a column, the drag handle and `+` sit above equal-width session buttons sorted by name.
+- Drag the handle to move the bar. Both layouts share a top-right anchor: rows grow left, columns grow down, and the bar shifts only as needed to fit the screen. Scroll to reach extra sessions.
+- Each console's position and size are saved while open and restored on the next open, clamped to the visible screens.
 
 ## How it works
 
@@ -69,7 +71,7 @@ Support directory: `~/Library/Application Support/TmuxManager/`
 
 | Path | Purpose |
 | --- | --- |
-| `config.json` | single human-readable state: entries, last frames, bar position |
+| `config.json` | entries, last frames, bar layout and position |
 | `env/<uuid>.sh` | generated per-entry shell variables (do not edit) |
 | `state/<uuid>.json` | written by the wrapper while a console is open |
 | `attach.sh` | the wrapper (reinstalled from the bundle at launch) |
@@ -77,14 +79,16 @@ Support directory: `~/Library/Application Support/TmuxManager/`
 
 ```json
 { "version": 1,
-  "ui": { "bar_origin": {"x": 1380, "y": 1009}, "frame_capture_interval_seconds": 30 },
+  "ui": { "bar_layout": "row", "bar_anchor": {"right": 1512, "top": 949}, "frame_capture_interval_seconds": 30 },
   "entries": [
     { "id": "…", "name": "build box", "host": "cyb@devbox", "session": "main",
       "tmux_path": null, "ssh_options": [], "detach_other_clients": false,
       "frame": {"x": 400, "y": 300, "w": 800, "h": 600} } ] }
 ```
 
-Frames use AppleScript `bounds` space: top-left origin, y growing downward from the primary display. Hand edits to `config.json` are picked up within a second.
+`bar_anchor` uses macOS screen coordinates (y grows upward). Older `bar_origin` positions are read until you move the bar or switch layouts.
+
+Console frames use AppleScript `bounds` space: top-left origin, y growing downward from the primary display. Hand edits to `config.json` are picked up within a second.
 
 ## Source map
 

@@ -72,7 +72,20 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(offscreen, Frame(x: 640, y: 100, w: 800, h: 600))
     }
 
-    func testBarPlacementKeepsRightEdgePinned() {
+    func testBarLayoutDefaultsAndPersistence() throws {
+        let decoder = JSONDecoder()
+        let legacy = try decoder.decode(UIConfig.self, from: Data(#"{"bar_origin":{"x":20,"y":30}}"#.utf8))
+        XCTAssertEqual(legacy.barLayout, .row)
+        XCTAssertEqual(legacy.barOrigin, BarOrigin(x: 20, y: 30))
+
+        let json = #"{"bar_layout":"column","bar_anchor":{"right":500,"top":700}}"#
+        let column = try decoder.decode(UIConfig.self, from: Data(json.utf8))
+        XCTAssertEqual(column.barLayout, .column)
+        XCTAssertEqual(column.barAnchor, BarAnchor(right: 500, top: 700))
+        XCTAssertEqual(try decoder.decode(UIConfig.self, from: JSONEncoder().encode(column)), column)
+    }
+
+    func testBarPlacementKeepsTopRightPinned() {
         let visible = ScreenRect(x: 65, y: 0, w: 1645, h: 1073)
         let anchor = BarAnchor(right: 1710, top: 1073)
 
@@ -82,6 +95,13 @@ final class CoreTests: XCTestCase {
 
         let overflow = BarPlacement.frame(width: 1700, height: 44, anchor: anchor, visible: visible)
         XCTAssertEqual(overflow.x, 65)
+
+        let column = BarPlacement.frame(width: 90, height: 300, anchor: anchor, visible: visible)
+        XCTAssertEqual(BarAnchor(topRightOf: column), anchor)
+        let low = BarAnchor(right: 400, top: 150)
+        let shifted = BarPlacement.frame(width: 90, height: 300, anchor: low, visible: visible)
+        XCTAssertEqual(shifted.y, visible.y)
+        XCTAssertEqual(shifted.x + shifted.w, low.right)
     }
 
     func testLocalHostDetectionAndEnv() {

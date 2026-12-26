@@ -7,6 +7,7 @@ final class EntryButton: NSControl {
     /// Longer names are cut, never ellipsized.
     private static let labelCharLimit = 10
     private(set) var entry: Entry
+    var isColumn = false
     var isActive: Bool = false { didSet { applyState() } }
     var isBusy: Bool = false { didSet { applyState() } }
     var isReconnecting: Bool = false { didSet { applyState() } }
@@ -26,9 +27,10 @@ final class EntryButton: NSControl {
     private var hoverTimer: Timer?
 
     static let height: CGFloat = 24
-    private let horizontalPadding: CGFloat = 4
+    private var horizontalPadding: CGFloat { isColumn ? 3 : 4 }
     private let iconSize: CGFloat = 12
-    private let iconGap: CGFloat = 3
+    private var iconGap: CGFloat { isColumn ? 2 : 3 }
+    private let iconHitPadding: CGFloat = 3
 
     private var titleHeight: CGFloat {
         let font = title.font ?? Self.labelFont
@@ -94,12 +96,14 @@ final class EntryButton: NSControl {
         return ceil((labelText as NSString).size(withAttributes: [.font: font]).width)
     }
 
-    private var showsReconnectSpinner: Bool { isActive && isReconnecting }
+    // In a column, the spinner and reconnect icon share one reserved slot.
+    private var showsReconnectSpinner: Bool { isActive && (isReconnecting || (isColumn && isBusy)) }
     private var showsOpeningSpinner: Bool { isBusy && !showsReconnectSpinner }
 
     private var iconStride: CGFloat { iconSize + iconGap }
     private var trailingWidth: CGFloat {
-        (isActive ? iconStride : 0) + (showsOpeningSpinner ? iconStride : 0)
+        if isColumn { return iconStride }
+        return (isActive ? iconStride : 0) + (showsOpeningSpinner ? iconStride : 0)
     }
 
     override var intrinsicContentSize: NSSize {
@@ -109,13 +113,14 @@ final class EntryButton: NSControl {
     override func layout() {
         super.layout()
         // Let the label's own text insets occupy the button padding.
+        let labelWidth = isColumn ? measuredTextWidth + 2 * horizontalPadding : bounds.width - trailingWidth
         title.frame = NSRect(x: 0, y: round(bounds.midY - titleHeight / 2),
-                             width: bounds.width - trailingWidth, height: titleHeight)
+                             width: labelWidth, height: titleHeight)
         let iconX = bounds.width - horizontalPadding - iconSize
         if isActive {
             // Keep the click target taller and wider than the symbol.
-            reconnectButton.frame = NSRect(x: iconX - iconGap, y: 0,
-                                           width: iconSize + 2 * iconGap, height: bounds.height)
+            reconnectButton.frame = NSRect(x: iconX - iconHitPadding, y: 0,
+                                           width: iconSize + 2 * iconHitPadding, height: bounds.height)
         }
         if isBusy {
             let x = isActive && showsOpeningSpinner ? iconX - iconStride : iconX
@@ -318,10 +323,15 @@ private final class ReconnectButton: HoverIconButton {
     }
 }
 
+/// Top-left coordinates keep the first session at the top when scrolling vertically.
+private final class BarDocument: NSView {
+    override var isFlipped: Bool { true }
+}
+
 /// The floating bar itself.
 final class BarView: NSVisualEffectView {
     private let scrollView = NSScrollView()
-    private let stack = NSStackView()
+    private let document = BarDocument()
     private let errorLabel = NSTextField(labelWithString: "")
     private let addButton = PlusButton()
     private let dragHandle = BarDragHandle()
@@ -330,8 +340,12 @@ final class BarView: NSVisualEffectView {
 
     var onAddRequested: (() -> Void)?
 
-    private let verticalPadding: CGFloat = 3
-    private var barHeight: CGFloat { EntryButton.height + 2 * verticalPadding }
+    private let spacing: CGFloat = 3
+    private var sidePadding: CGFloat { layoutMode == .column ? 3 : 4 }
+    private let handleGap: CGFloat = 1
+    private(set) var layoutMode: BarLayout = .row
+    private var headerHeight: CGFloat { BarDragHandle.thickness + handleGap + addButton.intrinsicContentSize.height }
+    private var rowHeight: CGFloat { EntryButton.height + 2 * spacing }
 
     init(model: AppModel) {
         self.model = model
@@ -357,17 +371,10 @@ final class BarView: NSVisualEffectView {
         addButton.target = self
         addButton.action = #selector(addClicked)
 
-        stack.orientation = .horizontal
-        stack.alignment = .centerY
-        stack.spacing = 3
-        stack.edgeInsets = NSEdgeInsets(top: verticalPadding, left: 4, bottom: verticalPadding, right: 1)
-
         scrollView.drawsBackground = false
         scrollView.hasHorizontalScroller = false
         scrollView.hasVerticalScroller = false
-        scrollView.verticalScrollElasticity = .none
-        scrollView.horizontalScrollElasticity = .automatic
-        scrollView.documentView = stack
+        scrollView.documentView = document
         addSubview(scrollView)
 
         // Keep the handle reachable even when the sessions scroll.
@@ -379,19 +386,21 @@ final class BarView: NSVisualEffectView {
 
     required init?(coder: NSCoder) { fatalError("not supported") }
 
-    var preferredHeight: CGFloat { barHeight }
-
-    /// Rebuilds the row from the model.
     func reload() {
         guard let model else { return }
-        stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        let changed = layoutMode != model.config.ui.barLayout
+        layoutMode = model.config.ui.barLayout
+        let column = layoutMode == .column
+        scrollView.verticalScrollElasticity = column ? .automatic : .none
+        scrollView.horizontalScrollElasticity = column ? .none : .automatic
+        document.subviews.forEach { $0.removeFromSuperview() }
         var live: Set<String> = []
 
         if let message = model.errorMessage {
             errorLabel.stringValue = Self.shorten(message)
             errorLabel.toolTip = message + " (click to dismiss)"
             errorLabel.isHidden = false
-            stack.addArrangedSubview(errorLabel)
+            document.addSubview(errorLabel)
         } else {
             errorLabel.isHidden = true
         }
@@ -411,44 +420,73 @@ final class BarView: NSVisualEffectView {
                 button.onPlainSSH = { [weak self] entry in self?.model?.openPlainSSH(entry) }
                 entryButtons[entry.id] = button
             }
+            button.isColumn = column
             button.isActive = model.isActive(entry)
             button.isReconnecting = model.isReconnecting(entry)
             button.isBusy = model.isBusy(entry)
             live.insert(entry.id)
-            stack.addArrangedSubview(button)
+            document.addSubview(button)
         }
         for (id, button) in entryButtons where !live.contains(id) {
             button.removeFromSuperview()
             entryButtons[id] = nil
         }
 
-        stack.addArrangedSubview(addButton)
-        needsLayout = true
-        if Debug.enabled {
-            let sizes = stack.arrangedSubviews.map { "\(type(of: $0))=\($0.intrinsicContentSize.width)" }
-            Log.shared.write("bar content width=\(contentWidth) parts=\(sizes)")
+        if column {
+            if addButton.superview !== self { addSubview(addButton) }
+            arrangeColumn()
+        } else {
+            document.addSubview(addButton)
+            arrangeRow()
         }
+        if changed { document.scroll(.zero) }
+        needsLayout = true
     }
 
-    /// Height and width for the window: the content width, capped by `maxWidth`.
-    func fittingBarSize(maxWidth: CGFloat) -> NSSize {
-        NSSize(width: min(contentWidth + BarDragHandle.width, maxWidth), height: barHeight)
+    private func arrangeRow() {
+        var x = sidePadding
+        for view in document.subviews {
+            let size = view.intrinsicContentSize
+            view.frame = NSRect(x: x, y: round((rowHeight - size.height) / 2),
+                                width: ceil(size.width), height: size.height)
+            x = view.frame.maxX + spacing
+        }
+        document.setFrameSize(NSSize(width: x - spacing + handleGap, height: rowHeight))
     }
 
-    private var contentWidth: CGFloat {
-        let insets = stack.edgeInsets
-        let widths = stack.arrangedSubviews.map { ceil($0.intrinsicContentSize.width) }
-        let gaps = CGFloat(max(0, widths.count - 1)) * stack.spacing
-        return widths.reduce(0, +) + gaps + insets.left + insets.right
+    private func arrangeColumn() {
+        let widest = entryButtons.values.map { $0.intrinsicContentSize.width }.max() ?? 0
+        let width = max(widest, errorLabel.isHidden ? 32 : 80)
+        var y = spacing
+        for view in document.subviews {
+            let height = view.intrinsicContentSize.height
+            view.frame = NSRect(x: sidePadding, y: y, width: width, height: height)
+            y += height + spacing
+        }
+        document.setFrameSize(NSSize(width: width + 2 * sidePadding, height: y))
+    }
+
+    var preferredSize: NSSize {
+        var size = document.frame.size
+        if layoutMode == .column { size.height += headerHeight }
+        else { size.width += BarDragHandle.thickness }
+        return size
     }
 
     override func layout() {
         super.layout()
-        let (handle, row) = bounds.divided(atDistance: BarDragHandle.width, from: .maxXEdge)
+        let column = layoutMode == .column
+        let (handle, content) = bounds.divided(atDistance: BarDragHandle.thickness,
+                                               from: column ? .maxYEdge : .maxXEdge)
         dragHandle.frame = handle
-        scrollView.frame = row
-        let width = max(contentWidth, scrollView.contentSize.width)
-        stack.frame = NSRect(x: 0, y: 0, width: width, height: bounds.height)
+        if column {
+            let size = addButton.intrinsicContentSize
+            addButton.frame = NSRect(x: floor(bounds.midX - size.width / 2), y: bounds.maxY - headerHeight,
+                                     width: size.width, height: size.height)
+            scrollView.frame = bounds.divided(atDistance: headerHeight, from: .maxYEdge).remainder
+        } else {
+            scrollView.frame = content
+        }
     }
 
     private static func shorten(_ message: String, limit: Int = 58) -> String {
@@ -484,7 +522,7 @@ final class BarView: NSVisualEffectView {
 
 /// The entire strip accepts drags, not just the visible line.
 private final class BarDragHandle: NSView {
-    static let width: CGFloat = 10
+    static let thickness: CGFloat = 10
     private var hovered = false { didSet { needsDisplay = true } }
 
     override init(frame: NSRect) {
@@ -500,9 +538,13 @@ private final class BarDragHandle: NSView {
     override func mouseExited(with event: NSEvent) { hovered = false }
 
     override func draw(_ dirtyRect: NSRect) {
-        let line = bounds.insetBy(dx: hovered ? 3 : 4, dy: hovered ? 6 : 8)
+        let horizontal = bounds.width > bounds.height
+        let length: CGFloat = hovered ? 18 : 14
+        let thickness: CGFloat = hovered ? 4 : 2
+        let line = bounds.insetBy(dx: (bounds.width - (horizontal ? length : thickness)) / 2,
+                                  dy: (bounds.height - (horizontal ? thickness : length)) / 2)
         (hovered ? NSColor.labelColor : .secondaryLabelColor).setFill()
-        let radius = line.width / 2
+        let radius = thickness / 2
         NSBezierPath(roundedRect: line, xRadius: radius, yRadius: radius).fill()
     }
 

@@ -94,6 +94,7 @@ final class AppModel {
         watcher.stop()
         captureFrames()
         storeFramesNow()
+        if originSaveWork != nil { save() }
     }
 
     /// Applies captured frames to config and writes it immediately (used on quit).
@@ -471,6 +472,8 @@ final class AppModel {
     }
 
     func save() {
+        originSaveWork?.cancel()
+        originSaveWork = nil
         suppressConfigReload += 1
         do {
             try configStore.save(config)
@@ -505,7 +508,7 @@ final class AppModel {
             startFrameTimer()
             onChange?()
         case .empty:
-            guard !self.config.entries.isEmpty else { return }
+            guard self.config != Config() else { return }
             self.config = Config()
             persistEnvFiles()
             refreshStates()
@@ -517,11 +520,16 @@ final class AppModel {
 
     // MARK: - Bar geometry
 
-    var barOrigin: BarOrigin? { config.ui.barOrigin }
+    func toggleBarLayout() {
+        config.ui.barLayout = config.ui.barLayout == .row ? .column : .row
+        onChange?()
+        save()
+    }
 
-    func setBarOrigin(_ origin: BarOrigin) {
-        guard config.ui.barOrigin != origin else { return }
-        config.ui.barOrigin = origin
+    func setBarAnchor(_ anchor: BarAnchor) {
+        guard config.ui.barAnchor != anchor else { return }
+        config.ui.barAnchor = anchor
+        config.ui.barOrigin = nil
         originSaveWork?.cancel()
         let work = DispatchWorkItem { [weak self] in self?.save() }
         originSaveWork = work

@@ -106,7 +106,8 @@ public final class ConfigStore {
 /// Watches the support directory so that hand edits of config.json are picked up.
 public final class ConfigWatcher {
     private let paths: Paths
-    private let queue = DispatchQueue(label: "com.cyb.tmuxmanager.configwatch")
+    // The callback updates the app model and its AppKit views synchronously.
+    private let queue = DispatchQueue.main
     private var source: DispatchSourceFileSystemObject?
     private var pending: DispatchWorkItem?
     public var onChange: (() -> Void)?

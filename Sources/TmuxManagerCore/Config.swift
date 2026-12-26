@@ -37,22 +37,36 @@ public struct BarOrigin: Codable, Equatable {
     }
 }
 
+public enum BarLayout: String, Codable {
+    case row, column
+}
+
 public struct UIConfig: Codable, Equatable {
+    public var barLayout: BarLayout
+    public var barAnchor: BarAnchor?
+    /// Legacy bottom-left position, used until the next move or layout change.
     public var barOrigin: BarOrigin?
     public var frameCaptureIntervalSeconds: Double
 
-    public init(barOrigin: BarOrigin? = nil, frameCaptureIntervalSeconds: Double = 30) {
+    public init(barOrigin: BarOrigin? = nil, frameCaptureIntervalSeconds: Double = 30,
+                barLayout: BarLayout = .row, barAnchor: BarAnchor? = nil) {
+        self.barLayout = barLayout
+        self.barAnchor = barAnchor
         self.barOrigin = barOrigin
         self.frameCaptureIntervalSeconds = frameCaptureIntervalSeconds
     }
 
     enum CodingKeys: String, CodingKey {
+        case barLayout = "bar_layout"
+        case barAnchor = "bar_anchor"
         case barOrigin = "bar_origin"
         case frameCaptureIntervalSeconds = "frame_capture_interval_seconds"
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        barLayout = try c.decodeIfPresent(BarLayout.self, forKey: .barLayout) ?? .row
+        barAnchor = try c.decodeIfPresent(BarAnchor.self, forKey: .barAnchor)
         barOrigin = try c.decodeIfPresent(BarOrigin.self, forKey: .barOrigin)
         let interval = try c.decodeIfPresent(Double.self, forKey: .frameCaptureIntervalSeconds) ?? 30
         frameCaptureIntervalSeconds = min(max(interval, 1), 3600)

@@ -11,7 +11,7 @@ enum Debug {
     }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var model: AppModel!
     private var debugHook: DebugHook?
     private var originTimer: Timer?
@@ -40,7 +40,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         barView = BarView(model: model)
         barView.onAddRequested = { [weak self] in self?.addEntry() }
 
-        barWindow = BarWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: barView.preferredHeight),
+        barWindow = BarWindow(contentRect: NSRect(origin: .zero, size: barView.preferredSize),
                               styleMask: [.borderless],
                               backing: .buffered,
                               defer: false)
@@ -94,6 +94,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    @objc func toggleBarLayout() {
+        model.toggleBarLayout()
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(toggleBarLayout) {
+            menuItem.state = model?.config.ui.barLayout == .column ? .on : .off
+        }
+        return true
+    }
+
     @objc func addEntry() {
         showBar()
         EntryEditor.present(entry: nil, model: model, near: barWindow)
@@ -107,39 +118,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func refreshBar(initial: Bool) {
+        let switching = barView.layoutMode != model.config.ui.barLayout
         barView.reload()
-        barView.layoutSubtreeIfNeeded()
-
-        let screen = barWindow.screen ?? NSScreen.main ?? NSScreen.screens.first
-        guard let screen else { return }
+        if initial { anchor = model.config.ui.barAnchor }
+        let pinnedScreen = anchor.flatMap { pin in
+            NSScreen.screens.first { $0.frame.contains(NSPoint(x: pin.right - 1, y: pin.top - 1)) }
+        }
+        let legacyOrigin = model.config.ui.barOrigin
+        let legacyScreen = legacyOrigin.flatMap { origin in
+            NSScreen.screens.first { $0.frame.contains(NSPoint(x: origin.x, y: origin.y)) }
+        }
+        guard let screen = pinnedScreen ?? legacyScreen ?? barWindow.screen ?? NSScreen.main else { return }
         let visible = screen.visibleFrame
-        let size = barView.fittingBarSize(maxWidth: max(200, visible.width - 40))
-
-        var frame = barWindow.frame
-        frame.size = size
-        if initial {
-            if let origin = model.barOrigin {
-                // The stored origin is the bar's left edge; the pin is its right edge.
-                frame.origin = NSPoint(x: origin.x, y: origin.y)
-            } else {
-                frame.origin = NSPoint(x: visible.maxX - size.width - 20,
-                                       y: visible.maxY - size.height - 20)
-            }
-            anchor = BarAnchor(topRightOf: ScreenRect(x: frame.minX, y: frame.minY,
-                                                      w: frame.width, h: frame.height))
+        // A side Dock reserves its entire strip, even above and below its icons.
+        // Allow the floating bar there, but keep the menu bar off limits.
+        let placement = ScreenRect(x: screen.frame.minX, y: visible.minY,
+                                   w: screen.frame.width, h: visible.height)
+        let size = barView.preferredSize
+        let width = min(size.width, placement.w - 40)
+        let height = min(size.height, placement.h - 40)
+        if initial && anchor == nil, let origin = legacyOrigin {
+            anchor = BarAnchor(right: origin.x + width, top: origin.y + height)
         }
-        if let anchor {
-            // Keep the pinned corner: the bar grows leftwards. If it no longer fits,
-            // it slides right so the left edge stays on screen.
-            let placed = BarPlacement.frame(width: size.width,
-                                            height: size.height,
-                                            anchor: anchor,
-                                            visible: ScreenRect(x: visible.minX, y: visible.minY,
-                                                                w: visible.width, h: visible.height))
-            frame = NSRect(x: placed.x, y: placed.y, width: placed.w, height: placed.h)
+        if anchor == nil {
+            anchor = BarAnchor(right: visible.maxX - 20, top: visible.maxY - 20)
         }
-
-        frame = clampBarFrame(frame, visible: visible)
+        guard let anchor else { return }
+        if switching { model.setBarAnchor(anchor) }
+        let placed = BarPlacement.frame(width: width, height: height, anchor: anchor, visible: placement)
+        let frame = NSRect(x: placed.x, y: placed.y, width: placed.w, height: placed.h)
         setBarFrame(frame)
         if Debug.enabled {
             Log.shared.write("bar set=\(frame) anchor=\(anchorText) actual=\(barWindow.frame)")
@@ -158,27 +165,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         barWindow.setFrame(frame, display: true)
         applyingFrame = false
         lastSeenOrigin = barWindow.frame.origin
-    }
-
-    private func clampBarFrame(_ frame: NSRect, visible: NSRect) -> NSRect {
-        var frame = frame
-        let allScreens = NSScreen.screens.map(\.visibleFrame)
-        guard !allScreens.isEmpty else { return frame }
-        let rects = allScreens.map { ScreenRect(x: $0.origin.x, y: $0.origin.y, w: $0.width, h: $0.height) }
-        let bar = ScreenRect(x: frame.origin.x, y: frame.origin.y, w: frame.width, h: frame.height)
-        let reachable = rects.contains { $0.intersectionArea(bar) > 400 }
-        if !reachable {
-            let target = allScreens.first { $0.contains(NSEvent.mouseLocation) } ?? visible
-            frame.origin = NSPoint(x: target.maxX - frame.width - 20,
-                                   y: target.maxY - frame.height - 20)
-        }
-        let minX = rects.map(\.x).min() ?? 0
-        let maxX = rects.map { $0.x + $0.w }.max() ?? visible.maxX
-        let minY = rects.map(\.y).min() ?? 0
-        let maxY = rects.map { $0.y + $0.h }.max() ?? visible.maxY
-        frame.origin.x = min(max(frame.origin.x, minX), maxX - frame.width)
-        frame.origin.y = min(max(frame.origin.y, minY), maxY - frame.height)
-        return frame
     }
 
     func applyDebugFrame(_ frame: NSRect) {
@@ -205,9 +191,10 @@ extension AppDelegate: NSWindowDelegate {
         let origin = barWindow.frame.origin
         guard origin != lastSeenOrigin else { return }
         lastSeenOrigin = origin
-        anchor = BarAnchor(right: barWindow.frame.maxX, top: barWindow.frame.maxY)
+        let pin = BarAnchor(right: barWindow.frame.maxX, top: barWindow.frame.maxY)
+        anchor = pin
         if Debug.enabled { Log.shared.write("bar moved to \(origin) anchor=\(anchorText)") }
-        model.setBarOrigin(BarOrigin(x: origin.x, y: origin.y))
+        model.setBarAnchor(pin)
     }
 }
 
@@ -220,6 +207,7 @@ enum MainMenu {
         appMenu.addItem(withTitle: "About TmuxManager",
                         action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Vertical Bar", action: #selector(AppDelegate.toggleBarLayout), keyEquivalent: "")
         let add = NSMenuItem(title: "Add Host:Session…", action: #selector(AppDelegate.addEntry), keyEquivalent: "n")
         appMenu.addItem(add)
         let show = NSMenuItem(title: "Show Bar", action: #selector(AppDelegate.showBar), keyEquivalent: "0")
