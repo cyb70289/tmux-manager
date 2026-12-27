@@ -228,12 +228,13 @@ final class EntryButton: NSControl {
     override func mouseExited(with event: NSEvent) { refreshHoverState() }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
-        let hit = super.hitTest(point)
-        return reordering && hit != nil ? self : hit
+        guard let hit = super.hitTest(point) else { return nil }
+        // The label shares the session's click-through policy; reconnect is a separate button.
+        return reordering || hit === title ? self : hit
     }
 
     override var mouseDownCanMoveWindow: Bool { false }
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { reordering }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func mouseDown(with event: NSEvent) {
         if reordering {
