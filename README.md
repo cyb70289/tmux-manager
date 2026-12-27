@@ -28,7 +28,9 @@ The first AppleScript call triggers macOS Automation permission for iTerm2. Ad-h
 - `Plain SSH` (right-click) opens a plain `ssh` window to the entry's host. It honors the entry's ssh options and always opens a new window.
 - `Close` (right-click, only while the console is open) reads the window's current position/size, saves it immediately, then closes the window. The tmux session survives. This is the frame-accurate way to close: unlike the traffic-light `×`, nothing is lost even if the window was moved/resized seconds ago.
 - Removing asks whether to also kill the tmux session (checked by default)
-- Choose **TmuxManager → Vertical Bar** to switch between a row (default) and a column. The setting is saved as `ui.bar_layout` (`"row"` or `"column"`). In a column, the drag handle and `+` sit above equal-width session buttons sorted by name.
+- Choose **TmuxManager → Vertical Bar** to switch between a row (default) and a column. The setting is saved as `ui.bar_layout` (`"row"` or `"column"`). In a column, the drag handle and `+` sit above equal-width session buttons.
+- Both layouts follow the `entries` array in `config.json`, left to right or top to bottom. New entries go last. Renaming an entry keeps its position.
+- Right-click any session → **Reorder**. Drag buttons along the blue-outlined bar. Hold near an edge to scroll. Click `✓` to save or press `Esc` to discard. Quitting also discards unsaved moves.
 - Drag the handle to move the bar. Both layouts share a top-right anchor: rows grow left, columns grow down, and the bar shifts only as needed to fit the screen. Scroll to reach extra sessions.
 - Each console's position and size are saved while open and restored on the next open, clamped to the visible screens.
 

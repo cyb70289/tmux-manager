@@ -72,6 +72,31 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(offscreen, Frame(x: 640, y: 100, w: 800, h: 600))
     }
 
+    func testReorderMovesAcrossSlotsWithoutChangingConfigUntilCommit() throws {
+        let entries = ["z", "a", "b"].map { Entry(host: $0, session: "main") }
+        var config = Config(entries: entries)
+        var draft = EntryOrder(config.entries)
+        XCTAssertFalse(draft.move(entries[0].id, span: 10...50, centers: [20, 55, 83]))
+        XCTAssertTrue(draft.move(entries[0].id, span: 50...90, centers: [20, 55, 83]))
+        XCTAssertEqual(draft.applying(to: entries).map(\.host), ["a", "b", "z"])
+        XCTAssertTrue(draft.move(entries[1].id, span: 29...53, centers: [12, 40, 75]))
+        XCTAssertEqual(config.entries, entries)
+        config.entries = draft.applying(to: config.entries)
+        let saved = try JSONEncoder().encode(config)
+        XCTAssertEqual(try JSONDecoder().decode(Config.self, from: saved).entries.map(\.host), ["b", "a", "z"])
+    }
+
+    func testDraftKeepsLiveEditsAndAppendsNewEntries() {
+        var a = Entry(host: "a", session: "main")
+        let b = Entry(host: "b", session: "main")
+        let c = Entry(host: "c", session: "main")
+        let d = Entry(host: "d", session: "main")
+        let draft = EntryOrder([b, c, a])
+        a.name = "renamed"
+        a.frame = Frame(x: 10, y: 20, w: 800, h: 600)
+        XCTAssertEqual(draft.applying(to: [a, d, b]), [b, a, d])
+    }
+
     func testBarLayoutDefaultsAndPersistence() throws {
         let decoder = JSONDecoder()
         let legacy = try decoder.decode(UIConfig.self, from: Data(#"{"bar_origin":{"x":20,"y":30}}"#.utf8))

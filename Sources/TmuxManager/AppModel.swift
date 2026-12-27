@@ -23,7 +23,7 @@ final class AppModel {
     private var errorGeneration = 0
     private var stateTimer: Timer?
     private var frameTimer: Timer?
-    private var suppressConfigReload = 0
+    private var configLoadError: String?
     private var lastConfigStamp: ConfigStamp?
 
     private struct ConfigStamp: Equatable {
@@ -51,6 +51,7 @@ final class AppModel {
         case .failed(let message):
             self.config = Config()
             self.errorMessage = message
+            self.configLoadError = message
         }
     }
 
@@ -277,6 +278,26 @@ final class AppModel {
         onChange?()
     }
 
+    func saveOrder(_ order: EntryOrder) -> Bool {
+        // A hand edit may still be waiting for the directory watcher to fire.
+        reloadFromDisk()
+        if let configLoadError {
+            show(error: configLoadError)
+            return false
+        }
+        var candidate = config
+        candidate.entries = order.applying(to: config.entries)
+        do {
+            try configStore.saveConfig(candidate)
+            config = candidate
+            lastConfigStamp = configStamp()
+            return true
+        } catch {
+            show(error: "Cannot save order: \(error.localizedDescription)")
+            return false
+        }
+    }
+
     func add(_ entry: Entry) -> Bool {
         if let message = EntryValidator.message(for: EntryValidator.problems(for: entry, all: config.entries)) {
             show(error: message)
@@ -448,10 +469,7 @@ final class AppModel {
             if before != self.states { self.onChange?() }
 
             // Catches in-place edits, which do not produce directory events.
-            if let stamp = self.configStamp(), stamp != self.lastConfigStamp {
-                self.lastConfigStamp = stamp
-                self.reloadFromDisk()
-            }
+            self.reloadFromDisk()
         }
         RunLoop.main.add(stateTimer!, forMode: .common)
     }
@@ -474,15 +492,12 @@ final class AppModel {
     func save() {
         originSaveWork?.cancel()
         originSaveWork = nil
-        suppressConfigReload += 1
         do {
             try configStore.save(config)
+            configLoadError = nil
             lastConfigStamp = configStamp()
         } catch {
             show(error: "Cannot save config.json: \(error.localizedDescription)")
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
-            self?.suppressConfigReload = max(0, (self?.suppressConfigReload ?? 0) - 1)
         }
     }
 
@@ -497,7 +512,10 @@ final class AppModel {
     }
 
     private func reloadFromDisk() {
-        guard suppressConfigReload == 0 else { return }
+        let stamp = configStamp()
+        guard stamp != lastConfigStamp else { return }
+        lastConfigStamp = stamp
+        configLoadError = nil
         switch configStore.load() {
         case .loaded(let config, _):
             guard config != self.config else { return }
@@ -514,6 +532,7 @@ final class AppModel {
             refreshStates()
             onChange?()
         case .failed(let message):
+            configLoadError = message
             show(error: message)
         }
     }

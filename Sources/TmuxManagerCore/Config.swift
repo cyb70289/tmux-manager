@@ -183,15 +183,6 @@ public struct Config: Codable, Equatable {
     public func entry(id: String) -> Entry? {
         entries.first { $0.id == id }
     }
-
-    /// Bar order: display name, case-insensitively, ties broken by address.
-    public var sortedEntries: [Entry] {
-        entries.sorted { a, b in
-            let cmp = a.displayName.localizedCaseInsensitiveCompare(b.displayName)
-            if cmp != .orderedSame { return cmp == .orderedAscending }
-            return a.address.localizedCaseInsensitiveCompare(b.address) == .orderedAscending
-        }
-    }
 }
 
 /// Problems with a single field of an entry draft.

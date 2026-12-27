@@ -8,6 +8,25 @@ final class EntryButton: NSControl {
     private static let labelCharLimit = 10
     private(set) var entry: Entry
     var isColumn = false
+    weak var bar: BarView?
+    var reordering = false {
+        didSet {
+            guard oldValue != reordering else { return }
+            window?.invalidateCursorRects(for: self)
+            applyState()
+        }
+    }
+    var lifted = false {
+        didSet {
+            layer?.zPosition = lifted ? 1 : 0
+            layer?.masksToBounds = !lifted
+            layer?.shadowOpacity = lifted ? 0.45 : 0
+            layer?.shadowRadius = 3
+            layer?.shadowOffset = CGSize(width: 0, height: -1)
+            applyAppearance()
+        }
+    }
+    private var grabPoint = NSPoint.zero
     var isActive: Bool = false { didSet { applyState() } }
     var isBusy: Bool = false { didSet { applyState() } }
     var isReconnecting: Bool = false { didSet { applyState() } }
@@ -142,12 +161,16 @@ final class EntryButton: NSControl {
             layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(hovered ? 0.16 : 0.08).cgColor
             layer?.borderColor = NSColor.labelColor.withAlphaComponent(0.18).cgColor
         }
+        if reordering {
+            layer?.borderColor = NSColor.systemBlue.cgColor
+            if lifted { layer?.backgroundColor = NSColor.systemBlue.withAlphaComponent(0.9).cgColor }
+        }
     }
 
     private func applyState() {
         title.stringValue = labelText
         applyAppearance()
-        reconnectButton.isHidden = !isActive || showsReconnectSpinner
+        reconnectButton.isHidden = reordering || !isActive || showsReconnectSpinner
         reconnectButton.isEnabled = !isBusy
         spinner.isHidden = !isBusy
         if isBusy {
@@ -204,13 +227,36 @@ final class EntryButton: NSControl {
     override func mouseEntered(with event: NSEvent) { refreshHoverState() }
     override func mouseExited(with event: NSEvent) { refreshHoverState() }
 
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        return reordering && hit != nil ? self : hit
+    }
+
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { reordering }
+
     override func mouseDown(with event: NSEvent) {
+        if reordering {
+            window?.makeKey()
+            grabPoint = convert(event.locationInWindow, from: nil)
+            if !isFlipped { grabPoint.y = bounds.height - grabPoint.y }
+            return
+        }
         guard !isBusy else { return }
         NSApp.activate(ignoringOtherApps: true)
         onOpen?(entry)
     }
 
+    override func mouseDragged(with event: NSEvent) {
+        if reordering { bar?.drag(self, grabPoint: grabPoint, location: event.locationInWindow) }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        if reordering { bar?.endDrag() }
+    }
+
     override func menu(for event: NSEvent) -> NSMenu? {
+        guard !reordering else { return nil }
         let menu = NSMenu()
         let close = NSMenuItem(title: "Close", action: #selector(closeFromMenu), keyEquivalent: "")
         close.target = self
@@ -232,6 +278,10 @@ final class EntryButton: NSControl {
         let remove = NSMenuItem(title: "Remove…", action: #selector(removeFromMenu), keyEquivalent: "")
         remove.target = self
         menu.addItem(remove)
+        menu.addItem(.separator())
+        let reorder = NSMenuItem(title: "Reorder", action: #selector(BarView.beginReorder), keyEquivalent: "")
+        reorder.target = bar
+        menu.addItem(reorder)
         return menu
     }
 
@@ -248,7 +298,7 @@ final class EntryButton: NSControl {
     }
 
     override func resetCursorRects() {
-        addCursorRect(bounds, cursor: .pointingHand)
+        addCursorRect(bounds, cursor: reordering ? .openHand : .pointingHand)
     }
 }
 
@@ -337,6 +387,13 @@ final class BarView: NSVisualEffectView {
     private let dragHandle = BarDragHandle()
     private var entryButtons: [String: EntryButton] = [:]
     private weak var model: AppModel?
+    private var draft: EntryOrder?
+    var reordering: Bool { draft != nil }
+    private var dragged: EntryButton?
+    private var grabOffset: CGFloat = 0
+    private var scrollTimer: Timer?
+    private var slots: [NSRect] = []
+    private var pinnedWidth: CGFloat { reordering ? addButton.intrinsicContentSize.width + spacing : 0 }
 
     var onAddRequested: (() -> Void)?
 
@@ -365,9 +422,7 @@ final class BarView: NSVisualEffectView {
         errorLabel.toolTip = "Click to dismiss"
         errorLabel.addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(dismissError)))
 
-        addButton.image = NSImage(systemSymbolName: "plus", accessibilityDescription: "Add entry")?
-            .withSymbolConfiguration(.init(pointSize: 10, weight: .medium))
-        addButton.toolTip = "Add host:session"
+        updateControls()
         addButton.target = self
         addButton.action = #selector(addClicked)
 
@@ -389,29 +444,32 @@ final class BarView: NSVisualEffectView {
     func reload() {
         guard let model else { return }
         let changed = layoutMode != model.config.ui.barLayout
+        if let dragged, changed || model.config.entry(id: dragged.entry.id) == nil { endDrag() }
         layoutMode = model.config.ui.barLayout
         let column = layoutMode == .column
         scrollView.verticalScrollElasticity = column ? .automatic : .none
         scrollView.horizontalScrollElasticity = column ? .none : .automatic
-        document.subviews.forEach { $0.removeFromSuperview() }
+        if let draft { self.draft = EntryOrder(draft.applying(to: model.config.entries)) }
         var live: Set<String> = []
 
         if let message = model.errorMessage {
             errorLabel.stringValue = Self.shorten(message)
             errorLabel.toolTip = message + " (click to dismiss)"
             errorLabel.isHidden = false
-            document.addSubview(errorLabel)
+            if errorLabel.superview == nil { document.addSubview(errorLabel) }
         } else {
             errorLabel.isHidden = true
         }
 
-        for entry in model.config.sortedEntries {
+        for entry in model.config.entries {
             let button: EntryButton
             if let existing = entryButtons[entry.id] {
                 button = existing
                 button.update(entry: entry)
             } else {
                 button = EntryButton(entry: entry)
+                button.bar = self
+                document.addSubview(button)
                 button.onOpen = { [weak self] entry in self?.model?.open(entry) }
                 button.onReconnect = { [weak self] entry in self?.model?.reconnect(entry) }
                 button.onClose = { [weak self] entry in self?.model?.closeConsole(entry) }
@@ -425,51 +483,64 @@ final class BarView: NSVisualEffectView {
             button.isReconnecting = model.isReconnecting(entry)
             button.isBusy = model.isBusy(entry)
             live.insert(entry.id)
-            document.addSubview(button)
+            button.reordering = reordering
         }
         for (id, button) in entryButtons where !live.contains(id) {
             button.removeFromSuperview()
             entryButtons[id] = nil
         }
 
-        if column {
-            if addButton.superview !== self { addSubview(addButton) }
-            arrangeColumn()
-        } else {
-            document.addSubview(addButton)
-            arrangeRow()
-        }
+        let parent: NSView = column || reordering ? self : document
+        if addButton.superview !== parent { parent.addSubview(addButton) }
+        arrange()
+        if let dragged { positionDrag(dragged, location: window?.mouseLocationOutsideOfEventStream ?? .zero) }
         if changed { document.scroll(.zero) }
         needsLayout = true
     }
 
-    private func arrangeRow() {
-        var x = sidePadding
-        for view in document.subviews {
-            let size = view.intrinsicContentSize
-            view.frame = NSRect(x: x, y: round((rowHeight - size.height) / 2),
-                                width: ceil(size.width), height: size.height)
-            x = view.frame.maxX + spacing
-        }
-        document.setFrameSize(NSSize(width: x - spacing + handleGap, height: rowHeight))
-    }
-
-    private func arrangeColumn() {
-        let widest = entryButtons.values.map { $0.intrinsicContentSize.width }.max() ?? 0
+    // The slot frames stay independent of the floating button and animation positions.
+    private func arrange(animated: Bool = false) {
+        guard let model else { return }
+        let column = layoutMode == .column
+        let ids = draft?.ids ?? model.config.entries.map(\.id)
+        var views: [NSView] = ids.compactMap { entryButtons[$0] }
+        if !errorLabel.isHidden { views.insert(errorLabel, at: 0) }
+        if !column && !reordering { views.append(addButton) }
+        let widest = column ? entryButtons.values.map { $0.intrinsicContentSize.width }.max() ?? 0 : 0
         let width = max(widest, errorLabel.isHidden ? 32 : 80)
-        var y = spacing
-        for view in document.subviews {
-            let height = view.intrinsicContentSize.height
-            view.frame = NSRect(x: sidePadding, y: y, width: width, height: height)
-            y += height + spacing
+        var x = sidePadding, y = spacing
+        slots.removeAll(keepingCapacity: true)
+        for view in views {
+            let size = view.intrinsicContentSize
+            let frame: NSRect
+            if column {
+                frame = NSRect(x: sidePadding, y: y, width: width, height: size.height)
+                y = frame.maxY + spacing
+            } else {
+                frame = NSRect(x: x, y: round((rowHeight - size.height) / 2),
+                               width: ceil(size.width), height: size.height)
+                x = frame.maxX + spacing
+            }
+            if view is EntryButton { slots.append(frame) }
+            guard view !== dragged, view.frame != frame else { continue }
+            let from = view.layer?.presentation()?.position ?? view.layer?.position
+            view.frame = frame
+            if animated, let from, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                let slide = CABasicAnimation(keyPath: "position")
+                slide.fromValue = from
+                slide.duration = 0.13
+                slide.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                view.layer?.add(slide, forKey: "slide")
+            }
         }
-        document.setFrameSize(NSSize(width: width + 2 * sidePadding, height: y))
+        document.setFrameSize(column ? NSSize(width: width + 2 * sidePadding, height: y)
+                                     : NSSize(width: x - spacing + handleGap, height: rowHeight))
     }
 
     var preferredSize: NSSize {
         var size = document.frame.size
         if layoutMode == .column { size.height += headerHeight }
-        else { size.width += BarDragHandle.thickness }
+        else { size.width += BarDragHandle.thickness + pinnedWidth }
         return size
     }
 
@@ -485,7 +556,13 @@ final class BarView: NSVisualEffectView {
                                      width: size.width, height: size.height)
             scrollView.frame = bounds.divided(atDistance: headerHeight, from: .maxYEdge).remainder
         } else {
-            scrollView.frame = content
+            scrollView.frame = content.divided(atDistance: pinnedWidth, from: .maxXEdge).remainder
+            if reordering {
+                let size = addButton.intrinsicContentSize
+                addButton.frame = NSRect(x: content.maxX - handleGap - size.width,
+                                         y: round(content.midY - size.height / 2),
+                                         width: size.width, height: size.height)
+            }
         }
     }
 
@@ -493,7 +570,14 @@ final class BarView: NSVisualEffectView {
         message.count <= limit ? message : String(message.prefix(limit - 1)) + "…"
     }
 
-    @objc private func addClicked() { onAddRequested?() }
+    @objc private func addClicked() {
+        guard let draft else { onAddRequested?(); return }
+        if model?.saveOrder(draft) == true {
+            finishReorder()
+        } else {
+            document.scroll(.zero) // Reveal the save error even after dragging to the far end.
+        }
+    }
     @objc private func dismissError() { model?.dismissError() }
 
     private func editEntry(_ entry: Entry) {
@@ -517,6 +601,102 @@ final class BarView: NSVisualEffectView {
         if alert.runModal() == .alertFirstButtonReturn {
             model.remove(entry, killRemoteSession: killBox.state == .on)
         }
+    }
+}
+
+// MARK: - Reorder session
+
+extension BarView {
+    @objc func beginReorder() {
+        guard let model, !reordering else { return }
+        draft = EntryOrder(model.config.entries)
+        NSApp.activate(ignoringOtherApps: true)
+        window?.makeKeyAndOrderFront(nil)
+        updateControls()
+        reload()
+    }
+
+    func finishReorder() {
+        endDrag()
+        draft = nil
+        updateControls()
+        reload()
+    }
+
+    private func updateControls() {
+        layer?.borderWidth = reordering ? 1 : 0
+        layer?.borderColor = NSColor.systemBlue.cgColor
+        let label = reordering ? "Save order" : "Add entry"
+        addButton.image = NSImage(systemSymbolName: reordering ? "checkmark" : "plus",
+                                  accessibilityDescription: label)?
+            .withSymbolConfiguration(.init(pointSize: 10, weight: reordering ? .bold : .medium))
+        addButton.contentTintColor = reordering ? .systemBlue : .labelColor
+        addButton.toolTip = reordering ? label : "Add host:session"
+        addButton.setAccessibilityLabel(label)
+    }
+
+    fileprivate func drag(_ button: EntryButton, grabPoint: NSPoint, location: NSPoint) {
+        if dragged == nil {
+            dragged = button
+            grabOffset = layoutMode == .column ? grabPoint.y : grabPoint.x
+            button.layer?.removeAnimation(forKey: "slide")
+            button.lifted = true
+            window?.disableCursorRects()
+            NSCursor.closedHand.push()
+            let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
+                self?.autoScroll()
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            scrollTimer = timer
+        }
+        positionDrag(button, location: location)
+    }
+
+    private func positionDrag(_ button: EntryButton, location: NSPoint) {
+        guard let first = slots.first, let last = slots.last,
+              let index = draft?.ids.firstIndex(of: button.entry.id) else { return }
+        let point = document.convert(location, from: nil)
+        let column = layoutMode == .column
+        var frame = slots[index]
+        let length = column ? frame.height : frame.width
+        let lower = column ? first.minY : first.minX
+        let upper = (column ? last.maxY : last.maxX) - length
+        let origin = min(upper, max(lower, (column ? point.y : point.x) - grabOffset))
+        if column { frame.origin.y = origin } else { frame.origin.x = origin }
+        button.frame = frame
+        let centers = slots.map { column ? $0.midY : $0.midX }
+        if draft?.move(button.entry.id, span: origin...(origin + length), centers: centers) == true {
+            arrange(animated: true)
+        }
+    }
+
+    private func autoScroll() {
+        guard let dragged, let window else { return }
+        let location = window.mouseLocationOutsideOfEventStream
+        let point = document.convert(location, from: nil)
+        let visible = scrollView.documentVisibleRect
+        let column = layoutMode == .column
+        let length = column ? visible.height : visible.width
+        let offset = column ? point.y - visible.minY : point.x - visible.minX
+        let edge = min(24, length / 3)
+        let distance = offset < edge ? offset - edge : max(0, offset - length + edge)
+        guard distance != 0 else { return }
+        let step = max(-10, min(10, distance / 2))
+        var origin = visible.origin
+        if column { origin.y += step } else { origin.x += step }
+        document.scroll(origin)
+        if scrollView.documentVisibleRect != visible { positionDrag(dragged, location: location) }
+    }
+
+    fileprivate func endDrag() {
+        guard let dragged else { return }
+        scrollTimer?.invalidate()
+        scrollTimer = nil
+        NSCursor.pop()
+        window?.enableCursorRects()
+        dragged.lifted = false
+        self.dragged = nil
+        arrange(animated: true)
     }
 }
 
@@ -581,4 +761,12 @@ private final class PlusButton: HoverIconButton {
 final class BarWindow: NSWindow {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53, let bar = contentView as? BarView, bar.reordering {
+            bar.finishReorder()
+        } else {
+            super.keyDown(with: event)
+        }
+    }
 }

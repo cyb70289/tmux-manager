@@ -45,6 +45,12 @@ public final class ConfigStore {
     }
 
     public func save(_ config: Config) throws {
+        try saveConfig(config)
+        try writeEnvFiles(for: config)
+    }
+
+    /// Order-only changes don't require rewriting the wrapper environment.
+    public func saveConfig(_ config: Config) throws {
         try paths.prepareDirectories()
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -58,7 +64,6 @@ public final class ConfigStore {
         } else {
             try FileManager.default.moveItem(at: tmp, to: paths.configURL)
         }
-        try writeEnvFiles(for: config)
     }
 
     /// Per-entry shell file the wrapper sources on every (re)connect.
