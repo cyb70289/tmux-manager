@@ -226,13 +226,6 @@ class Config:
                 return item
         return None
 
-    @property
-    def sorted_entries(self) -> List[Entry]:
-        return sorted(
-            self.entries,
-            key=lambda e: (e.display_name.casefold(), e.address.casefold()),
-        )
-
     def to_dict(self) -> Dict[str, Any]:
         return {
             "entries": [e.to_dict() for e in self.entries],

@@ -41,7 +41,7 @@ def _handle_debug_command(
     if action == "status":
         return {
             "ok": True,
-            "entries": [e.to_dict() for e in model.config.sorted_entries],
+            "entries": [e.to_dict() for e in model.config.entries],
             "active": sorted(model.states.keys()),
             "busy": sorted(model.busy),
             "error": model.error_message,

@@ -13,6 +13,7 @@ from pathlib import Path
 from tmux_manager.app_model import AppModel
 from tmux_manager.config import BarOrigin, Config, Entry, Frame, UIConfig
 from tmux_manager.config_store import ConfigStore
+from tmux_manager.entry_order import EntryOrder
 from tmux_manager.frame_clamp import BarAnchor, ScreenRect, clamp_frame, place_bar
 from tmux_manager.log import install_wrapper
 from tmux_manager.paths import Paths
@@ -88,7 +89,7 @@ class CoreTests(unittest.TestCase):
                 ],
             }
         )
-        self.assertEqual([e.id for e in cfg.sorted_entries], ["e1", "e2"])
+        self.assertEqual([e.id for e in cfg.entries], ["e2", "e1"])
 
         with tempfile.TemporaryDirectory() as tmp:
             store = ConfigStore(Paths(Path(tmp)))
@@ -97,6 +98,35 @@ class CoreTests(unittest.TestCase):
             env_text = (Path(tmp) / "env" / "e2.sh").read_text(encoding="utf-8")
             self.assertIn("HOST='cyb@devbox'", env_text)
             self.assertIn("DETACH_OTHER_CLIENTS=1", env_text)
+
+    def test_reorder_stages_moves_until_save(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            model = AppModel(Paths(Path(tmp)), _FakeController(), scheduler=_FakeScheduler())
+            z, a, b = [Entry(host=h, session="main") for h in ("z", "a", "b")]
+            model.config.entries = [z, a, b]
+            draft = EntryOrder(model.config.entries)
+            self.assertFalse(draft.move(z.id, 10, 50, [20, 55, 83]))
+            self.assertTrue(draft.move(z.id, 50, 90, [20, 55, 83]))
+            self.assertTrue(draft.move(b.id, 0, 24, [12, 40, 75]))
+            model.save()
+            self.assertEqual(model.config_store.load().config.entries, [z, a, b])
+            self.assertTrue(model.save_order(draft))
+            self.assertEqual(model.config_store.load().config.entries, [b, a, z])
+
+    def test_save_order_merges_unpolled_edits(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            model = AppModel(Paths(Path(tmp)), _FakeController(), scheduler=_FakeScheduler())
+            a, b, c, d = [Entry(host=h, session="main") for h in ("a", "b", "c", "d")]
+            model.config.entries = [a, b, c]
+            model.save()
+            draft = EntryOrder([b, c, a])
+            edited = model.config_store.load().config
+            edited.entries[0].name = "renamed"
+            edited.entries[0].frame = Frame(10, 20, 800, 600)
+            edited.entries = [edited.entries[0], d, b]
+            model.config_store.save(edited)
+            self.assertTrue(model.save_order(draft))
+            self.assertEqual(model.config_store.load().config.entries, [b, edited.entries[0], d])
 
     def test_loopback_entries_skip_ssh(self) -> None:
         for host in ("localhost", "user@LOCALHOST", "127.0.0.1", "user@127.5.6.7"):
@@ -326,7 +356,7 @@ class CoreTests(unittest.TestCase):
                 start_sz = tuple(bar.get_size())
                 self.assertEqual(start_pos[0] + start_sz[0], right_edge)
 
-                children = bar._row.get_children()
+                children = [child for child in bar._row.get_children() if child.get_visible()]
                 first_x, _ = children[0].translate_coordinates(bar, 0, 0)
                 last_x, _ = children[-1].translate_coordinates(bar, 0, 0)
                 left_gap = first_x

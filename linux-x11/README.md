@@ -25,6 +25,8 @@ Launching `tmux-manager` while already running raises the existing bar.
 - Right-click → `Plain Shell` opens a local login shell. For remote entries, `Plain SSH` opens an SSH connection with the entry's `ssh_options`. Both open a new unmanaged window.
 - `Close` saves the window's X11 geometry and closes it without ending the tmux session.
 - `Remove…` asks whether to also kill the tmux session (checked by default).
+- Pills follow the `entries` array in `config.json` from left to right. New entries go last. Renaming an entry keeps its position.
+- Right-click a pill → **Reorder**. Drag pills along the blue-outlined bar. Hold near an edge to scroll. Click `✓` to save or press `Esc` to discard. Quitting also discards unsaved moves.
 - Drag the bar by its background to reposition it; its right edge stays pinned as entries are added or toggled. `Ctrl+Q` quits cleanly and saves open window frames.
 
 ## How it works
@@ -70,6 +72,7 @@ Hand edits to `config.json` are picked up within 1 second.
 | `tmux_manager/terminal_controller.py` | WezTerm command builder, clean-env spawn, frame restore |
 | `tmux_manager/app_model.py` | entry orchestration, timers, frame capture, hot reload |
 | `tmux_manager/bar_ui.py` | GTK 3 floating bar, pills, context menu, drag and pinning |
+| `tmux_manager/entry_order.py` | drag thresholds and draft order across live edits |
 | `tmux_manager/entry_editor.py` | floating add/edit dialog |
 | `tmux_manager/ipc.py` | Unix socket single-instance and debug server |
 | `resources/attach.sh` | console wrapper |

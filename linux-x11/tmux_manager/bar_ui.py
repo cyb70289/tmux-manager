@@ -12,6 +12,7 @@ from gi.repository import Gdk, GLib, Gtk
 from .app_model import AppModel
 from .config import BarOrigin, Entry
 from .entry_editor import EntryEditor
+from .entry_order import EntryOrder
 from .frame_clamp import BarAnchor, ScreenRect, place_bar
 from .log import LOG
 
@@ -19,6 +20,7 @@ _LABEL_CHAR_LIMIT = 10
 _BAR_HEIGHT = 44
 _BAR_PAD_X = 12
 _BAR_PAD_Y = 8
+_SPACING = 8
 _FRAME_SETTLE_MS = 300
 _FRAME_REPOSITION_SETTLE_MS = 150
 
@@ -83,6 +85,15 @@ button.tm-plus-btn {
 button.tm-plus-btn:hover {
     background-color: rgba(255, 255, 255, 0.14);
 }
+.tm-bar-surface.reordering, .reordering .tm-pill {
+    border-color: #419cff;
+}
+.reordering .tm-pill.lifted {
+    background-color: #1376d8;
+}
+.reordering button.tm-plus-btn {
+    color: #419cff;
+}
 .tm-error-label {
     color: #ff6b6b;
     font-size: 11px;
@@ -116,6 +127,7 @@ class EntryPill(Gtk.EventBox):
         on_plain_ssh: Callable[[Entry], None],
         on_edit: Callable[[Entry], None],
         on_remove: Callable[[Entry], None],
+        on_reorder: Callable[[], None],
     ) -> None:
         super().__init__()
         self.entry = entry
@@ -128,17 +140,20 @@ class EntryPill(Gtk.EventBox):
         self._on_plain_ssh = on_plain_ssh
         self._on_edit = on_edit
         self._on_remove = on_remove
+        self._on_reorder = on_reorder
+        self._reordering = False
 
         self.set_visible_window(False)
         self.add_events(
             Gdk.EventMask.BUTTON_PRESS_MASK
+            | Gdk.EventMask.BUTTON1_MOTION_MASK
             | Gdk.EventMask.ENTER_NOTIFY_MASK
             | Gdk.EventMask.LEAVE_NOTIFY_MASK
         )
         self.connect("button-press-event", self._on_button_press)
         self.connect("enter-notify-event", self._on_enter)
         self.connect("leave-notify-event", self._on_leave)
-        self.connect("realize", self._on_realize)
+        self.connect("realize", self._update_cursor)
 
         self._box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         self._box.get_style_context().add_class("tm-pill")
@@ -170,23 +185,32 @@ class EntryPill(Gtk.EventBox):
         self.add(self._box)
         self.update(entry, False, False, False)
 
-    def _on_realize(self, *_args) -> None:
+    def _update_cursor(self, *_args) -> None:
         win = self.get_window()
         if win is not None:
-            cursor = Gdk.Cursor.new_from_name(win.get_display(), "pointer")
+            name = "grab" if self._reordering else "pointer"
+            cursor = Gdk.Cursor.new_from_name(win.get_display(), name)
             if cursor is not None:
                 win.set_cursor(cursor)
 
     def update(
-        self, entry: Entry, is_active: bool, is_busy: bool, is_reconnecting: bool
+        self,
+        entry: Entry,
+        is_active: bool,
+        is_busy: bool,
+        is_reconnecting: bool,
+        reordering: bool = False,
     ) -> None:
+        if self._reordering != reordering:
+            self._reordering = reordering
+            self._update_cursor()
         self.entry = entry
         self.is_active = is_active
         self.is_busy = is_busy
         self.is_reconnecting = is_reconnecting
 
         self._label.set_text(entry.display_name[:_LABEL_CHAR_LIMIT])
-        self.set_tooltip_text(_tooltip_for(entry))
+        self.set_tooltip_text(None if reordering else _tooltip_for(entry))
 
         ctx = self._box.get_style_context()
         if is_active:
@@ -195,7 +219,7 @@ class EntryPill(Gtk.EventBox):
             ctx.remove_class("active")
 
         shows_reconnect_spinner = is_active and is_reconnecting
-        if is_active and not shows_reconnect_spinner:
+        if not reordering and is_active and not shows_reconnect_spinner:
             self._reconnect_btn.show()
             self._reconnect_btn.set_sensitive(not is_busy)
         else:
@@ -227,6 +251,8 @@ class EntryPill(Gtk.EventBox):
         return False
 
     def _on_button_press(self, _widget, event) -> bool:
+        if self._reordering:
+            return True
         if event.button == 1 and event.type == Gdk.EventType.BUTTON_PRESS:
             if not self.is_busy:
                 self._on_open(self.entry)
@@ -262,6 +288,11 @@ class EntryPill(Gtk.EventBox):
         remove_item.connect("activate", lambda *_: self._on_remove(self.entry))
         menu.append(remove_item)
 
+        menu.append(Gtk.SeparatorMenuItem())
+        reorder_item = Gtk.MenuItem.new_with_label("Reorder")
+        reorder_item.connect("activate", lambda *_: self._on_reorder())
+        menu.append(reorder_item)
+
         menu.show_all()
         menu.popup_at_pointer(event)
 
@@ -274,6 +305,9 @@ class BarWindow(Gtk.Window):
         self.model = model
         self.debug_enabled = debug_enabled
         self._pills: Dict[str, EntryPill] = {}
+        self._draft: Optional[EntryOrder] = None
+        self._dragged: Optional[EntryPill] = None
+        self._scroll_timer: Optional[int] = None
         self._anchor: Optional[BarAnchor] = None
         self._pending_frame: Optional[Tuple[int, int, int, int]] = None
         self._pending_repositioned = False
@@ -334,14 +368,15 @@ class BarWindow(Gtk.Window):
         self._scroll = Gtk.ScrolledWindow()
         self._scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
         self._scroll.set_shadow_type(Gtk.ShadowType.NONE)
-        self._scroll.set_propagate_natural_width(True)
         self._scroll.set_propagate_natural_height(True)
-        self._scroll.set_margin_start(_BAR_PAD_X)
-        self._scroll.set_margin_end(_BAR_PAD_X)
-        self._scroll.set_margin_top(_BAR_PAD_Y)
-        self._scroll.set_margin_bottom(_BAR_PAD_Y)
+        self._gesture = Gtk.GestureDrag.new(self._scroll)
+        self._gesture.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        self._gesture.connect("drag-begin", self._begin_drag)
+        self._gesture.connect("drag-update", self._drag_update)
+        self._gesture.connect("drag-end", self._drop)
+        self._gesture.connect("cancel", self._end_drag)
 
-        self._row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self._row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=_SPACING)
         self._row.set_halign(Gtk.Align.CENTER)
         self._row.set_valign(Gtk.Align.CENTER)
 
@@ -360,8 +395,35 @@ class BarWindow(Gtk.Window):
         self._plus_btn.set_tooltip_text("Add host:session")
         self._plus_btn.connect("clicked", lambda *_: self.add_entry())
 
-        self._scroll.add(self._row)
-        self._drag_box.add(self._scroll)
+        self._row.pack_start(self._error_box, False, False, 0)
+        self._row.pack_end(self._plus_btn, False, False, 0)
+
+        # Keep the original pill's slot in the row while its preview follows the pointer.
+        self._preview = Gtk.Label()
+        for style in ("tm-pill", "tm-pill-label", "lifted"):
+            self._preview.get_style_context().add_class(style)
+        self._preview.set_halign(Gtk.Align.START)
+        self._preview.set_valign(Gtk.Align.CENTER)
+        self._preview.set_no_show_all(True)
+        overlay = Gtk.Overlay()
+        overlay.add(self._row)
+        overlay.add_overlay(self._preview)
+        overlay.set_overlay_pass_through(self._preview, True)
+        self._scroll.add(overlay)
+
+        self._save_btn = Gtk.Button.new_with_label("✓")
+        self._save_btn.set_tooltip_text("Save order (Esc to discard)")
+        self._save_btn.get_style_context().add_class("tm-plus-btn")
+        self._save_btn.set_no_show_all(True)
+        self._save_btn.connect("clicked", self._save_order)
+        strip = Gtk.Box(spacing=_SPACING)
+        strip.set_margin_start(_BAR_PAD_X)
+        strip.set_margin_end(_BAR_PAD_X)
+        strip.set_margin_top(_BAR_PAD_Y)
+        strip.set_margin_bottom(_BAR_PAD_Y)
+        strip.pack_start(self._scroll, True, True, 0)
+        strip.pack_end(self._save_btn, False, False, 0)
+        self._drag_box.add(strip)
         self.add(self._drag_box)
 
     def start(self) -> None:
@@ -374,6 +436,7 @@ class BarWindow(Gtk.Window):
         self._origin_timer = GLib.timeout_add_seconds(1, self._sample_origin)
 
     def shutdown(self) -> None:
+        self._end_drag()
         self._cancel_frame_settle_timer()
         if self._origin_timer is not None:
             try:
@@ -389,6 +452,8 @@ class BarWindow(Gtk.Window):
         self.present()
 
     def add_entry(self) -> None:
+        if self._draft is not None:
+            return
         self.raise_bar()
         EntryEditor.present(entry=None, model=self.model, near=self)
 
@@ -440,9 +505,6 @@ class BarWindow(Gtk.Window):
         self._refresh_geometry(initial=False)
 
     def _rebuild_row(self) -> None:
-        for child in list(self._row.get_children()):
-            self._row.remove(child)
-
         if self.model.error_message:
             self._error_label.set_text(_shorten(self.model.error_message))
             self._error_box.set_tooltip_text(
@@ -450,12 +512,14 @@ class BarWindow(Gtk.Window):
             )
             self._error_label.show()
             self._error_box.show()
-            self._row.pack_start(self._error_box, False, False, 0)
         else:
             self._error_box.hide()
 
+        entries = self.model.config.entries
+        if self._draft is not None:
+            self._draft = EntryOrder(self._draft.apply(entries))
         live_ids = set()
-        for entry in self.model.config.sorted_entries:
+        for entry in entries:
             pill = self._pills.get(entry.id)
             if pill is None:
                 pill = EntryPill(
@@ -466,31 +530,132 @@ class BarWindow(Gtk.Window):
                     on_plain_ssh=self.model.open_plain_ssh,
                     on_edit=self._edit_entry,
                     on_remove=self._remove_entry,
+                    on_reorder=self._begin_reorder,
                 )
                 self._pills[entry.id] = pill
+                self._row.pack_start(pill, False, False, 0)
+                pill.show_all()
             pill.update(
                 entry=entry,
                 is_active=self.model.is_active(entry),
                 is_busy=self.model.is_busy(entry),
                 is_reconnecting=self.model.is_reconnecting(entry),
-            )
-            pill.show_all()
-            # Re-apply visibility of conditional widgets (spinner/reconnect)
-            pill.update(
-                entry=entry,
-                is_active=self.model.is_active(entry),
-                is_busy=self.model.is_busy(entry),
-                is_reconnecting=self.model.is_reconnecting(entry),
+                reordering=self._draft is not None,
             )
             live_ids.add(entry.id)
-            self._row.pack_start(pill, False, False, 0)
 
-        for eid in list(self._pills.keys()):
-            if eid not in live_ids:
-                self._pills.pop(eid, None)
+        if self._dragged and self._dragged.entry.id not in live_ids:
+            self._end_drag()
+        for eid in self._pills.keys() - live_ids:
+            self._row.remove(self._pills.pop(eid))
+        ids = self._draft.ids if self._draft else [entry.id for entry in entries]
+        for index, eid in enumerate(ids, start=1):
+            self._row.reorder_child(self._pills[eid], index)
 
+    # MARK: - Reordering
+
+    def _begin_reorder(self) -> None:
+        self._draft = EntryOrder(self.model.config.entries)
+        self._drag_box.get_style_context().add_class("reordering")
+        self._plus_btn.hide()
+        self._save_btn.show()
+        self._on_model_changed()
+        self.raise_bar()
+
+    def _finish_reorder(self) -> None:
+        self._end_drag()
+        self._draft = None
+        self._drag_box.get_style_context().remove_class("reordering")
+        self._save_btn.hide()
         self._plus_btn.show()
-        self._row.pack_start(self._plus_btn, False, False, 0)
+        self._on_model_changed()
+
+    def _save_order(self, _button) -> None:
+        if self._draft is None:
+            return
+        if self.model.save_order(self._draft):
+            self._finish_reorder()
+        else:
+            self._scroll.get_hadjustment().set_value(0)  # Reveal the error.
+
+    def _begin_drag(self, gesture, x, y) -> None:
+        if self._draft is None:
+            return
+        for pill in self._pills.values():
+            px, py = pill.translate_coordinates(self._scroll, 0, 0)
+            if (
+                px <= x < px + pill.get_allocated_width()
+                and py <= y < py + pill.get_allocated_height()
+            ):
+                self._dragged = pill
+                self._start_x = x
+                self._grab_offset = x - px
+                break
+
+    def _drag_update(self, gesture, dx, dy) -> None:
+        if self._dragged is None:
+            return
+        if self._scroll_timer is None:
+            self._dragged.set_opacity(0)
+            self._preview.show()
+            self._scroll_timer = GLib.timeout_add(16, self._auto_scroll)
+        self._pointer_x = self._start_x + dx
+        self._position_drag()
+
+    def _position_drag(self) -> None:
+        pill = self._dragged
+        if pill is None or self._draft is None:
+            return
+        # GTK allocates reordered children on the next frame. Compute the new
+        # slot centers immediately, even for several motion events per frame.
+        pills = [self._pills[eid] for eid in self._draft.ids]
+        first = min(p.get_allocation().x for p in pills)
+        x = first
+        centers = []
+        for item in pills:
+            width = item.get_allocated_width()
+            centers.append(x + width / 2)
+            x += width + _SPACING
+
+        width = pill.get_allocated_width()
+        offset = self._scroll.get_hadjustment().get_value()
+        left = self._pointer_x + offset - self._grab_offset
+        left = max(first, min(left, x - _SPACING - width))
+        self._preview.set_text(pill.entry.display_name[:_LABEL_CHAR_LIMIT])
+        self._preview.set_size_request(width, -1)
+        self._preview.set_margin_start(round(left))
+        eid = pill.entry.id
+        if self._draft.move(eid, left, left + width, centers):
+            self._row.reorder_child(pill, 1 + self._draft.ids.index(eid))
+
+    def _auto_scroll(self) -> bool:
+        # Use the last motion event, not an X server round trip per tick.
+        adj = self._scroll.get_hadjustment()
+        width = adj.get_page_size()
+        edge = min(24, width / 3)
+        x = self._pointer_x
+        distance = x - edge if x < edge else max(0, x - width + edge)
+        old = adj.get_value()
+        adj.set_value(old + max(-10, min(10, distance / 2)))
+        if adj.get_value() != old:
+            self._position_drag()
+        return True
+
+    def _drop(self, gesture, dx, dy) -> None:
+        # A fast release can overtake the last compressed motion event on X11.
+        if self._dragged is not None and (dx or self._scroll_timer is not None):
+            self._pointer_x = self._start_x + dx
+            self._position_drag()
+        self._end_drag()
+
+    def _end_drag(self, *_args) -> None:
+        if self._scroll_timer is not None:
+            GLib.source_remove(self._scroll_timer)
+            self._scroll_timer = None
+        if self._dragged is not None:
+            self._dragged.set_opacity(1)
+            self._dragged = None
+            self._preview.hide()
 
     def _current_monitor_rect(
         self, hint_origin: Optional[BarOrigin] = None
@@ -521,12 +686,13 @@ class BarWindow(Gtk.Window):
         max_width = max(200.0, visible.w - 40.0)
 
         _, row_nat = self._row.get_preferred_size()
-        content_w = float(max(120, row_nat.width + _BAR_PAD_X * 2))
+        pinned = self._save_btn.get_preferred_width()[1] + _SPACING if self._draft else 0
+        content_w = float(max(120, row_nat.width + _BAR_PAD_X * 2 + pinned))
         width = min(content_w, max_width)
         height = float(max(_BAR_HEIGHT, row_nat.height + _BAR_PAD_Y * 2))
 
         self._scroll.set_size_request(
-            int(max(96, width - _BAR_PAD_X * 2)),
+            int(width - _BAR_PAD_X * 2 - pinned),
             int(max(1, height - _BAR_PAD_Y * 2)),
         )
 
@@ -685,6 +851,9 @@ class BarWindow(Gtk.Window):
         return True
 
     def _on_key_press(self, _widget, event) -> bool:
+        if event.keyval == Gdk.KEY_Escape and self._draft is not None:
+            self._finish_reorder()
+            return True
         ctrl = bool(event.state & Gdk.ModifierType.CONTROL_MASK)
         if ctrl and event.keyval in (Gdk.KEY_q, Gdk.KEY_Q):
             self.shutdown()

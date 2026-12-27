@@ -3,8 +3,9 @@ from __future__ import annotations
 import os
 import signal
 import threading
+from dataclasses import replace
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Set, Tuple
+from typing import Callable, Dict, List, Optional, Set
 
 from .config import (
     BarOrigin,
@@ -16,6 +17,7 @@ from .config import (
     validation_message,
 )
 from .config_store import ConfigStore
+from .entry_order import EntryOrder
 from .frame_clamp import clamp_frame
 from .log import LOG, install_wrapper
 from .paths import Paths
@@ -101,12 +103,12 @@ class AppModel:
         self._state_timer_handle: Optional[int] = None
         self._frame_timer_handle: Optional[int] = None
         self._error_generation = 0
-        self._suppress_config_reload = 0
-        self._last_config_stamp: Optional[Tuple[int, int, int]] = None
+        self._last_config_stamp = self.config_store.stat_stamp()
 
         self.on_change: Optional[Callable[[], None]] = None
 
         res = self.config_store.load()
+        self._config_load_error = res.error
         if res.status == "loaded" and res.config is not None:
             self.config = res.config
             self.notes = list(res.notes or [])
@@ -137,7 +139,6 @@ class AppModel:
             LOG.write(f"attach.sh missing at {self.attach_source}")
 
         self._persist_env_files()
-        self._last_config_stamp = self.config_store.stat_stamp()
         self.refresh_states()
         self._start_state_timer()
         self._start_frame_timer()
@@ -325,6 +326,22 @@ class AppModel:
         self.busy.discard(entry_id)
         self._notify()
 
+    def save_order(self, order: EntryOrder) -> bool:
+        # Pick up hand edits even if the next poll hasn't fired yet.
+        self._reload_if_changed()
+        if self._config_load_error:
+            self.show_error(self._config_load_error)
+            return False
+        candidate = replace(self.config, entries=order.apply(self.config.entries))
+        try:
+            self.config_store.save_config(candidate)
+        except OSError as exc:
+            self.show_error(f"Cannot save order: {exc}")
+            return False
+        self.config = candidate
+        self._last_config_stamp = self.config_store.stat_stamp()
+        return True
+
     def add(self, entry: Entry) -> bool:
         msg = validation_message(validate_entry(entry, self.config.entries))
         if msg:
@@ -495,9 +512,10 @@ class AppModel:
         self.refresh_states()
         if before != self.states:
             self._notify()
-        stamp = self.config_store.stat_stamp()
-        if stamp != self._last_config_stamp:
-            self._last_config_stamp = stamp
+        self._reload_if_changed()
+
+    def _reload_if_changed(self) -> None:
+        if self.config_store.stat_stamp() != self._last_config_stamp:
             self.reload_from_disk()
 
     def refresh_states(self) -> None:
@@ -519,22 +537,17 @@ class AppModel:
             self.show_error(f"Cannot write entry files: {exc}")
 
     def save(self) -> None:
-        self._suppress_config_reload += 1
         try:
             self.config_store.save(self.config)
+            self._config_load_error = None
             self._last_config_stamp = self.config_store.stat_stamp()
         except OSError as exc:
             self.show_error(f"Cannot save config.json: {exc}")
 
-        def _unsuppress() -> None:
-            self._suppress_config_reload = max(0, self._suppress_config_reload - 1)
-
-        self._sched.call_later(600, _unsuppress)
-
     def reload_from_disk(self) -> None:
-        if self._suppress_config_reload > 0:
-            return
+        self._last_config_stamp = self.config_store.stat_stamp()
         res = self.config_store.load()
+        self._config_load_error = res.error
         if res.status == "loaded" and res.config is not None:
             if res.config == self.config:
                 return

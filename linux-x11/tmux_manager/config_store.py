@@ -48,13 +48,16 @@ class ConfigStore:
         return LoadResult(status="loaded", config=config, notes=notes)
 
     def save(self, config: Config) -> None:
+        self.save_config(config)
+        self.write_env_files(config)
+
+    def save_config(self, config: Config) -> None:
         self.paths.prepare_directories()
         payload = json.dumps(config.to_dict(), indent=2, sort_keys=True) + "\n"
         tmp = self.paths.support_dir / f".config.json.{os.getpid()}.tmp"
         tmp.write_text(payload, encoding="utf-8")
         os.chmod(tmp, 0o600)
         os.replace(tmp, self.paths.config_path)
-        self.write_env_files(config)
 
     def write_env_files(self, config: Config) -> None:
         self.paths.prepare_directories()
