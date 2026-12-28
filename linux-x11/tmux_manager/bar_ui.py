@@ -76,8 +76,16 @@ window.tm-bar-window {
 .tm-pill spinner {
     min-width: 14px;
     min-height: 14px;
-    margin: 0 5px 0 8px;
     color: #f0f4f8;
+}
+.tm-pill > spinner {
+    margin: 0 5px 0 8px;
+}
+@keyframes tm-reconnect-spin {
+    to { -gtk-icon-transform: rotate(1turn); }
+}
+button.tm-reconnect-btn.spinning image {
+    animation: tm-reconnect-spin 550ms ease-in-out 1;
 }
 button.tm-reconnect-btn {
     padding: 0 0 0 3px;
@@ -87,7 +95,6 @@ button.tm-reconnect-btn {
     background: transparent;
     box-shadow: none;
     color: #f0f4f8;
-    font-size: 15px;
 }
 button.tm-reconnect-btn:hover {
     background: transparent;
@@ -191,7 +198,20 @@ class EntryPill(Gtk.EventBox):
         self._spinner.set_no_show_all(True)
         self._box.pack_start(self._spinner, False, False, 0)
 
-        self._reconnect_btn = Gtk.Button.new_with_label("⟳")
+        # Keep the same hover target while the reconnect spinner replaces the icon.
+        icon = Gtk.Image.new_from_icon_name("view-refresh-symbolic", Gtk.IconSize.MENU)
+        icon.set_pixel_size(14)
+        self._reconnect_spinner = Gtk.Spinner()
+        self._reconnect_stack = Gtk.Stack()
+        self._reconnect_stack.set_halign(Gtk.Align.CENTER)
+        self._reconnect_stack.set_valign(Gtk.Align.CENTER)
+        self._reconnect_stack.add_named(icon, "icon")
+        self._reconnect_stack.add_named(self._reconnect_spinner, "spinner")
+        self._reconnect_stack.show_all()
+
+        self._reconnect_btn = Gtk.Button()
+        self._reconnect_btn.add(self._reconnect_stack)
+        self._reconnect_btn.get_accessible().set_name("Reconnect")
         self._reconnect_btn.set_relief(Gtk.ReliefStyle.NONE)
         self._reconnect_btn.set_can_focus(False)
         self._reconnect_btn.get_style_context().add_class("tm-reconnect-btn")
@@ -199,6 +219,8 @@ class EntryPill(Gtk.EventBox):
             "Reconnect in the same window"
         )
         self._reconnect_btn.set_no_show_all(True)
+        self._reconnect_btn.connect("enter-notify-event", self._on_reconnect_enter)
+        self._reconnect_btn.connect("leave-notify-event", self._stop_hover_spin)
         self._reconnect_btn.connect("clicked", self._on_reconnect_clicked)
         self._reconnect_btn.connect("button-press-event", self._on_reconnect_press)
         self._box.pack_start(self._reconnect_btn, False, False, 0)
@@ -239,19 +261,25 @@ class EntryPill(Gtk.EventBox):
         else:
             ctx.remove_class("active")
 
-        shows_reconnect_spinner = is_active and is_reconnecting
-        if not reordering and is_active and not shows_reconnect_spinner:
-            self._reconnect_btn.show()
-            self._reconnect_btn.set_sensitive(not is_busy)
+        show_reconnect = not reordering and (is_active or is_reconnecting)
+        show_reconnect_spinner = show_reconnect and is_reconnecting
+        self._reconnect_btn.set_visible(show_reconnect)
+        self._reconnect_btn.set_sensitive(not is_busy)
+        if is_busy or not show_reconnect:
+            self._stop_hover_spin()
+        if show_reconnect_spinner:
+            self._reconnect_stack.set_visible_child_name("spinner")
+            self._reconnect_spinner.start()
         else:
-            self._reconnect_btn.hide()
+            self._reconnect_spinner.stop()
+            self._reconnect_stack.set_visible_child_name("icon")
 
-        if is_busy or self._reconnect_btn.get_visible():
+        if is_busy or show_reconnect:
             ctx.add_class("with-icon")
         else:
             ctx.remove_class("with-icon")
 
-        if is_busy:
+        if is_busy and not show_reconnect_spinner:
             self._spinner.show()
             self._spinner.start()
         else:
@@ -266,8 +294,23 @@ class EntryPill(Gtk.EventBox):
         self._box.get_style_context().remove_class("hovered")
         return False
 
+    def _on_reconnect_enter(self, button, event) -> bool:
+        # Re-enabling the button under a stationary pointer also emits an enter.
+        if (
+            event.mode == Gdk.CrossingMode.NORMAL
+            and button.is_sensitive()
+            and button.get_settings().props.gtk_enable_animations
+        ):
+            button.get_style_context().add_class("spinning")
+        return False
+
+    def _stop_hover_spin(self, *_args) -> bool:
+        self._reconnect_btn.get_style_context().remove_class("spinning")
+        return False
+
     def _on_reconnect_clicked(self, *_args) -> None:
         if not self.is_busy:
+            self._stop_hover_spin()
             self._on_reconnect(self.entry)
 
     def _on_reconnect_press(self, _widget, event) -> bool:

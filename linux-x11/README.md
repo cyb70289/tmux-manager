@@ -21,7 +21,7 @@ Launching `tmux-manager` while already running raises the existing bar.
 - `Test` checks `tmux -V` locally for local entries. Set `tmux path` if tmux isn't on your login shell's PATH.
 - Click a gray pill to open a WezTerm console, or a green pill to raise/unminimize the existing window (switching workspace if needed). Spinner = opening or reconnecting.
 - Managed console window captions use the entry's `Name` (e.g. `bd678`), falling back to `host:session` (without the SSH username). After renaming an open entry, reconnect or reopen its console to refresh the caption.
-- Green pill shows `⟳`: restarts the tmux client or SSH connection in the same window.
+- On a green pill, the reconnect icon spins once on hover. Click it to restart the tmux client or SSH connection in the same window.
 - Right-click → `Plain Shell` opens a local login shell. For remote entries, `Plain SSH` opens an SSH connection with the entry's `ssh_options`. Both open a new unmanaged window.
 - `Close` saves the window's X11 geometry and closes it without ending the tmux session.
 - `Remove…` asks whether to also kill the tmux session (checked by default).

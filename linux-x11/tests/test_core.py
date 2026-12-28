@@ -387,6 +387,20 @@ class CoreTests(unittest.TestCase):
                 self.assertEqual(open_sz, busy_sz)
                 self.assertEqual(open_pos[0] + open_sz[0], right_edge)
 
+                # Keep the hover target mapped while reconnecting under the pointer.
+                button = bar._pills[entry.id]._reconnect_btn
+                model.busy.add(entry.id)
+                model.reconnecting.add(entry.id)
+                model._notify()
+                pump_until(lambda: bar._pending_frame is None)
+                self.assertTrue(button.get_mapped())
+                self.assertFalse(button.is_sensitive())
+                self.assertEqual(tuple(bar.get_size()), open_sz)
+                model.reconnecting.remove(entry.id)
+                model.busy.remove(entry.id)
+                model._notify()
+                self.assertTrue(button.is_sensitive())
+
                 # Closing console shrinks pill back while keeping right edge pinned
                 model.states.pop(entry.id, None)
                 model._notify()
