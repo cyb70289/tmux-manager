@@ -132,12 +132,6 @@ button.tm-plus-btn:hover {
 """
 
 
-def _tooltip_for(entry: Entry) -> str:
-    if entry.display_name == entry.address:
-        return entry.address
-    return f"{entry.display_name} — {entry.address}"
-
-
 def _shorten(message: str, limit: int = 58) -> str:
     if len(message) <= limit:
         return message
@@ -215,9 +209,6 @@ class EntryPill(Gtk.EventBox):
         self._reconnect_btn.set_relief(Gtk.ReliefStyle.NONE)
         self._reconnect_btn.set_can_focus(False)
         self._reconnect_btn.get_style_context().add_class("tm-reconnect-btn")
-        self._reconnect_btn.set_tooltip_text(
-            "Reconnect in the same window"
-        )
         self._reconnect_btn.set_no_show_all(True)
         self._reconnect_btn.connect("enter-notify-event", self._on_reconnect_enter)
         self._reconnect_btn.connect("leave-notify-event", self._stop_hover_spin)
@@ -253,7 +244,7 @@ class EntryPill(Gtk.EventBox):
         self.is_reconnecting = is_reconnecting
 
         self._label.set_text(entry.display_name[:_LABEL_CHAR_LIMIT])
-        self.set_tooltip_text(None if reordering else _tooltip_for(entry))
+        self._label.get_accessible().set_name(entry.display_name)
 
         ctx = self._box.get_style_context()
         if is_active:
@@ -461,7 +452,7 @@ class BarWindow(Gtk.Window):
         self._plus_btn.set_can_focus(False)
         self._plus_btn.set_valign(Gtk.Align.CENTER)
         self._plus_btn.get_style_context().add_class("tm-plus-btn")
-        self._plus_btn.set_tooltip_text("Add host:session")
+        self._plus_btn.get_accessible().set_name("Add entry")
         self._plus_btn.connect("clicked", lambda *_: self.add_entry())
 
         self._row.pack_start(self._error_box, False, False, 0)
@@ -481,7 +472,7 @@ class BarWindow(Gtk.Window):
         self._scroll.add(overlay)
 
         self._save_btn = Gtk.Button.new_with_label("✓")
-        self._save_btn.set_tooltip_text("Save order (Esc to discard)")
+        self._save_btn.get_accessible().set_name("Save order")
         self._save_btn.get_style_context().add_class("tm-plus-btn")
         self._save_btn.set_no_show_all(True)
         self._save_btn.connect("clicked", self._save_order)
@@ -492,7 +483,7 @@ class BarWindow(Gtk.Window):
         self._handle = Gtk.EventBox()
         self._handle.set_size_request(_HANDLE_WIDTH, -1)
         self._handle.set_margin_start(_BAR_PAD_RIGHT)
-        self._handle.set_tooltip_text("Drag to move the bar")
+        self._handle.get_accessible().set_name("Move the bar")
         self._handle.connect("realize", self._set_handle_cursor)
         grip = Gtk.Box()
         grip.set_halign(Gtk.Align.CENTER)
@@ -598,9 +589,7 @@ class BarWindow(Gtk.Window):
     def _rebuild_row(self) -> None:
         if self.model.error_message:
             self._error_label.set_text(_shorten(self.model.error_message))
-            self._error_box.set_tooltip_text(
-                f"{self.model.error_message} (click to dismiss)"
-            )
+            self._error_label.get_accessible().set_name(self.model.error_message)
             self._error_label.show()
             self._error_box.show()
         else:
