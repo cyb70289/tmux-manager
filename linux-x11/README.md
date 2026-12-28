@@ -27,7 +27,8 @@ Launching `tmux-manager` while already running raises the existing bar.
 - `Remove…` asks whether to also kill the tmux session (checked by default).
 - Pills follow the `entries` array in `config.json` from left to right. New entries go last. Renaming an entry keeps its position.
 - Right-click a pill → **Reorder**. Drag pills along the blue-outlined bar. Hold near an edge to scroll. Click `✓` to save or press `Esc` to discard. Quitting also discards unsaved moves.
-- Drag the bar by its background to reposition it; its right edge stays pinned as entries are added or toggled. `Ctrl+Q` quits cleanly and saves open window frames.
+- Drag the handle on the right or the bar background to move the bar. The handle stays visible when you scroll, and the right edge stays pinned as entries are added or toggled.
+- `Ctrl+Q` quits cleanly and saves open window frames.
 
 ## How it works
 

@@ -17,10 +17,12 @@ from .frame_clamp import BarAnchor, ScreenRect, place_bar
 from .log import LOG
 
 _LABEL_CHAR_LIMIT = 10
-_BAR_HEIGHT = 44
-_BAR_PAD_X = 12
-_BAR_PAD_Y = 8
-_SPACING = 8
+_BAR_HEIGHT = 36
+_BAR_PAD_LEFT = 6
+_BAR_PAD_RIGHT = 2
+_BAR_PAD_Y = 4
+_HANDLE_WIDTH = 12
+_SPACING = 5
 _FRAME_SETTLE_MS = 300
 _FRAME_REPOSITION_SETTLE_MS = 150
 
@@ -30,14 +32,24 @@ window.tm-bar-window {
 }
 .tm-bar-surface {
     background-color: rgba(32, 36, 44, 0.94);
-    border-radius: 12px;
+    border-radius: 6px;
     border: 1px solid rgba(255, 255, 255, 0.14);
-    padding: 7px 11px;
+}
+.tm-grip {
+    min-width: 2px;
+    min-height: 18px;
+    border-radius: 2px;
+    background-color: rgba(240, 244, 248, 0.6);
+}
+.tm-grip.hovered {
+    min-width: 4px;
+    min-height: 22px;
+    background-color: #f0f4f8;
 }
 .tm-pill {
-    border-radius: 13px;
+    border-radius: 5px;
     min-height: 26px;
-    padding: 0 11px;
+    padding: 0 5px;
     border: 1px solid rgba(255, 255, 255, 0.22);
     background-color: rgba(255, 255, 255, 0.09);
     color: #f0f4f8;
@@ -53,33 +65,43 @@ window.tm-bar-window {
     background-color: rgba(39, 149, 67, 0.72);
 }
 .tm-pill-label {
-    font-weight: 700;
-    font-size: 13px;
+    font-weight: 800;
+    font-size: 15px;
+    color: #f0f4f8;
+}
+/* The icon slots include the label's trailing padding. */
+.tm-pill.with-icon {
+    padding-right: 0;
+}
+.tm-pill spinner {
+    min-width: 14px;
+    min-height: 14px;
+    margin: 0 5px 0 8px;
     color: #f0f4f8;
 }
 button.tm-reconnect-btn {
-    padding: 0 2px;
-    min-width: 18px;
-    min-height: 18px;
+    padding: 0 0 0 3px;
+    min-width: 24px;
+    min-height: 26px;
     border: none;
     background: transparent;
     box-shadow: none;
     color: #f0f4f8;
-    font-size: 13px;
+    font-size: 15px;
 }
 button.tm-reconnect-btn:hover {
     background: transparent;
 }
 button.tm-plus-btn {
     padding: 0;
-    min-width: 26px;
-    min-height: 26px;
-    border-radius: 13px;
+    min-width: 22px;
+    min-height: 22px;
+    border-radius: 4px;
     border: none;
     background: transparent;
     box-shadow: none;
     color: #e6edf3;
-    font-size: 16px;
+    font-size: 17px;
     font-weight: 700;
 }
 button.tm-plus-btn:hover {
@@ -96,7 +118,7 @@ button.tm-plus-btn:hover {
 }
 .tm-error-label {
     color: #ff6b6b;
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 600;
     padding: 0 4px;
 }
@@ -116,7 +138,7 @@ def _shorten(message: str, limit: int = 58) -> str:
 
 
 class EntryPill(Gtk.EventBox):
-    """One capsule in the bar: gray when closed, green when open."""
+    """One session button: gray when closed, green when open."""
 
     def __init__(
         self,
@@ -155,7 +177,7 @@ class EntryPill(Gtk.EventBox):
         self.connect("leave-notify-event", self._on_leave)
         self.connect("realize", self._update_cursor)
 
-        self._box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self._box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
         self._box.get_style_context().add_class("tm-pill")
         self._box.set_valign(Gtk.Align.CENTER)
 
@@ -165,7 +187,6 @@ class EntryPill(Gtk.EventBox):
         self._box.pack_start(self._label, False, False, 0)
 
         self._spinner = Gtk.Spinner()
-        self._spinner.set_size_request(14, 14)
         self._spinner.set_valign(Gtk.Align.CENTER)
         self._spinner.set_no_show_all(True)
         self._box.pack_start(self._spinner, False, False, 0)
@@ -224,6 +245,11 @@ class EntryPill(Gtk.EventBox):
             self._reconnect_btn.set_sensitive(not is_busy)
         else:
             self._reconnect_btn.hide()
+
+        if is_busy or self._reconnect_btn.get_visible():
+            ctx.add_class("with-icon")
+        else:
+            ctx.remove_class("with-icon")
 
         if is_busy:
             self._spinner.show()
@@ -366,7 +392,6 @@ class BarWindow(Gtk.Window):
         self._drag_box.connect("button-press-event", self._on_bar_press)
 
         self._scroll = Gtk.ScrolledWindow()
-        self._scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
         self._scroll.set_shadow_type(Gtk.ShadowType.NONE)
         self._scroll.set_propagate_natural_height(True)
         self._gesture = Gtk.GestureDrag.new(self._scroll)
@@ -391,6 +416,7 @@ class BarWindow(Gtk.Window):
         self._plus_btn = Gtk.Button.new_with_label("+")
         self._plus_btn.set_relief(Gtk.ReliefStyle.NONE)
         self._plus_btn.set_can_focus(False)
+        self._plus_btn.set_valign(Gtk.Align.CENTER)
         self._plus_btn.get_style_context().add_class("tm-plus-btn")
         self._plus_btn.set_tooltip_text("Add host:session")
         self._plus_btn.connect("clicked", lambda *_: self.add_entry())
@@ -416,15 +442,37 @@ class BarWindow(Gtk.Window):
         self._save_btn.get_style_context().add_class("tm-plus-btn")
         self._save_btn.set_no_show_all(True)
         self._save_btn.connect("clicked", self._save_order)
-        strip = Gtk.Box(spacing=_SPACING)
-        strip.set_margin_start(_BAR_PAD_X)
-        strip.set_margin_end(_BAR_PAD_X)
-        strip.set_margin_top(_BAR_PAD_Y)
-        strip.set_margin_bottom(_BAR_PAD_Y)
+        self._save_btn.set_valign(Gtk.Align.CENTER)
+        self._save_btn.set_margin_start(_SPACING)
+
+        # Keep the entire handle outside the scrolling and reorder gesture area.
+        self._handle = Gtk.EventBox()
+        self._handle.set_size_request(_HANDLE_WIDTH, -1)
+        self._handle.set_margin_start(_BAR_PAD_RIGHT)
+        self._handle.set_tooltip_text("Drag to move the bar")
+        self._handle.connect("realize", self._set_handle_cursor)
+        grip = Gtk.Box()
+        grip.set_halign(Gtk.Align.CENTER)
+        grip.set_valign(Gtk.Align.CENTER)
+        style = grip.get_style_context()
+        style.add_class("tm-grip")
+        self._handle.connect("enter-notify-event", lambda *_: style.add_class("hovered"))
+        self._handle.connect("leave-notify-event", lambda *_: style.remove_class("hovered"))
+        self._handle.add(grip)
+
+        strip = Gtk.Box()
+        strip.set_margin_start(_BAR_PAD_LEFT)
+        self._scroll.set_valign(Gtk.Align.CENTER)
         strip.pack_start(self._scroll, True, True, 0)
-        strip.pack_end(self._save_btn, False, False, 0)
+        strip.pack_start(self._save_btn, False, False, 0)
+        strip.pack_end(self._handle, False, False, 0)
         self._drag_box.add(strip)
         self.add(self._drag_box)
+
+    @staticmethod
+    def _set_handle_cursor(handle) -> None:
+        cursor = Gdk.Cursor.new_from_name(handle.get_display(), "grab")
+        handle.get_window().set_cursor(cursor)
 
     def start(self) -> None:
         self.model.start()
@@ -686,13 +734,20 @@ class BarWindow(Gtk.Window):
         max_width = max(200.0, visible.w - 40.0)
 
         _, row_nat = self._row.get_preferred_size()
-        pinned = self._save_btn.get_preferred_width()[1] + _SPACING if self._draft else 0
-        content_w = float(max(120, row_nat.width + _BAR_PAD_X * 2 + pinned))
-        width = min(content_w, max_width)
+        pinned = _BAR_PAD_LEFT + _BAR_PAD_RIGHT + _HANDLE_WIDTH
+        if self._draft:
+            pinned += self._save_btn.get_preferred_width()[1]
+        content_width = row_nat.width + pinned
+        width = min(content_width, max_width)
         height = float(max(_BAR_HEIGHT, row_nat.height + _BAR_PAD_Y * 2))
 
+        # Avoid the scrollbar's minimum width on short rows.
+        self._scroll.set_policy(
+            Gtk.PolicyType.AUTOMATIC if content_width > max_width else Gtk.PolicyType.EXTERNAL,
+            Gtk.PolicyType.NEVER,
+        )
         self._scroll.set_size_request(
-            int(width - _BAR_PAD_X * 2 - pinned),
+            int(width - pinned),
             int(max(1, height - _BAR_PAD_Y * 2)),
         )
 

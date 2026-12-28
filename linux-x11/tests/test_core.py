@@ -341,7 +341,8 @@ class CoreTests(unittest.TestCase):
             top_y = int(round(wa.y))
 
             cfg = Config(
-                ui=UIConfig(bar_origin=BarOrigin(float(right_edge - 120), float(top_y))),
+                # Let the bar clamp to the screen edge regardless of label width.
+                ui=UIConfig(bar_origin=BarOrigin(float(right_edge - 40), float(top_y))),
                 entries=[entry],
             )
             ConfigStore(paths).save(cfg)
@@ -356,13 +357,12 @@ class CoreTests(unittest.TestCase):
                 start_sz = tuple(bar.get_size())
                 self.assertEqual(start_pos[0] + start_sz[0], right_edge)
 
-                children = [child for child in bar._row.get_children() if child.get_visible()]
-                first_x, _ = children[0].translate_coordinates(bar, 0, 0)
-                last_x, _ = children[-1].translate_coordinates(bar, 0, 0)
-                left_gap = first_x
-                right_gap = start_sz[0] - (last_x + children[-1].get_allocation().width)
-                self.assertGreater(left_gap, 0)
-                self.assertLessEqual(abs(left_gap - right_gap), 1)
+                self.assertLess(start_sz[0], 120)
+                self.assertEqual(start_sz[1], 36)
+                handle_x, _ = bar._handle.translate_coordinates(bar, 0, 0)
+                plus_x, _ = bar._plus_btn.translate_coordinates(bar, 0, 0)
+                self.assertLessEqual(plus_x + bar._plus_btn.get_allocated_width(), handle_x)
+                self.assertEqual(handle_x + bar._handle.get_allocated_width(), start_sz[0])
 
                 # Clicking entry enters busy state (spinner widens pill)
                 model.busy.add(entry.id)
@@ -373,7 +373,7 @@ class CoreTests(unittest.TestCase):
                 self.assertGreater(busy_sz[0], start_sz[0])
                 self.assertEqual(busy_pos[0] + busy_sz[0], right_edge)
 
-                # Console opens (active + reconnect button widens pill further)
+                # The reconnect button replaces the spinner without shifting the bar.
                 model.states[entry.id] = WrapperState(
                     entry_id=entry.id,
                     wrapper_pid=os.getpid(),
@@ -384,7 +384,7 @@ class CoreTests(unittest.TestCase):
                 pump_until(lambda: bar._pending_frame is None)
                 open_pos = tuple(bar.get_position())
                 open_sz = tuple(bar.get_size())
-                self.assertGreater(open_sz[0], start_sz[0])
+                self.assertEqual(open_sz, busy_sz)
                 self.assertEqual(open_pos[0] + open_sz[0], right_edge)
 
                 # Closing console shrinks pill back while keeping right edge pinned
